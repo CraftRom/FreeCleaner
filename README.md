@@ -10,6 +10,12 @@ Current package: 1.2.0.0-build-60 — Audit fixes: optimizes Programs scanning, 
 - The Installed programs view reads Windows uninstall records and shows the size reported by each installer when available. It can open installation folders.
 - Windows manages Prefetch, update downloads and rollback data. To remove a previous installation deliberately, use Windows **Settings → System → Storage → Temporary files**.
 
+### Redirected TEMP folders
+
+Open **Cleaner → TEMP rules** to save an age threshold for a dedicated TEMP or TMP folder registered in Windows. Rules cover the SystemData layout with `TEMP\\User\\<SID>` and `TEMP\\System` on fixed local drives. To use a saved rule, select it in Cleaner and run Analyze or Clean. The rule uses each file’s last modification time and keeps the folders intact. System TEMP rules require elevation.
+
+The installer starts FreeCleaner using the original user's context when available. An update keeps the verified installation directory and reuses the previous shortcut selection. Setup stores the default language in the installation registry, which the app reads when the user has no language preference. Uninstall removes installer-owned registry values and keeps user files.
+
 | Environment | Verification |
 | --- | --- |
 | Windows 11 25H2 / 26H2 x64 | Target for desktop and packaged-app smoke tests |

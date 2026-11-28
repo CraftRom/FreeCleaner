@@ -805,5 +805,19 @@
   "estimated_selection": "Geschätzte Größe der Auswahl: {size}",
   "programs_inventory_count": "Programme: {count}",
   "programs_col_publisher": "Herausgeber",
-  "programs_col_estimated_size": "Geschätzte Größe"
+  "programs_col_estimated_size": "Geschätzte Größe",
+  "temp_rules_title": "TEMP-Regeln",
+  "temp_rules_hint": "Legen Sie das Mindestalter der Dateien fest. Gespeicherte Regeln stehen in der Bereinigung zur Auswahl.",
+  "temp_rules_no_targets": "Windows hat keine geeigneten umgeleiteten TEMP- oder TMP-Ordner auf einem lokalen Festlaufwerk.",
+  "temp_rule_age": "Älter als {days} Tage",
+  "temp_rule_off": "Regel aus",
+  "temp_rule_title": "Umgeleiteter TEMP-Ordner",
+  "temp_rule_desc": "Dateien älter als {days} Tage in {path}",
+  "save_changes": "Änderungen speichern",
+  "clean_section_basic": "Systembereinigung",
+  "clean_section_apps": "Browser und Apps",
+  "clean_section_games": "Spiele und Streaming",
+  "clean_section_deep": "Tiefenreinigung",
+  "optimizer_section_windows": "Windows-Spieleinstellungen",
+  "optimizer_section_registry": "Registrierungseinstellungen"
 }

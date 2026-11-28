@@ -805,5 +805,19 @@
   "estimated_selection": "Szacowany rozmiar zaznaczenia: {size}",
   "programs_inventory_count": "Programy: {count}",
   "programs_col_publisher": "Wydawca",
-  "programs_col_estimated_size": "Szacowany rozmiar"
+  "programs_col_estimated_size": "Szacowany rozmiar",
+  "temp_rules_title": "Reguły TEMP",
+  "temp_rules_hint": "Wybierz minimalny wiek plików. Zapisane reguły będzie można wybrać przed czyszczeniem.",
+  "temp_rules_no_targets": "Windows nie ma odpowiednich przekierowanych folderów TEMP ani TMP na lokalnym dysku stałym.",
+  "temp_rule_age": "Starsze niż {days} dni",
+  "temp_rule_off": "Reguła wyłączona",
+  "temp_rule_title": "Przekierowany TEMP",
+  "temp_rule_desc": "Pliki starsze niż {days} dni w {path}",
+  "save_changes": "Zapisz zmiany",
+  "clean_section_basic": "Czyszczenie systemu",
+  "clean_section_apps": "Przeglądarki i aplikacje",
+  "clean_section_games": "Gry i transmisje",
+  "clean_section_deep": "Głębokie czyszczenie",
+  "optimizer_section_windows": "Ustawienia gier w Windows",
+  "optimizer_section_registry": "Ustawienia rejestru"
 }

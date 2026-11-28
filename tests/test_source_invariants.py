@@ -17,7 +17,11 @@ def test_single_close_event_and_real_toggle_animation():
 def test_installer_no_longer_edits_main_config_with_string_surgery():
     source = (ROOT / "installer.iss").read_text(encoding="utf-8")
     assert "ReplaceOrAddJsonLanguage" not in source
-    assert "installer-language.json" in source
+    assert "DefaultLanguage" in source
+    assert "installer-language.json" not in source
+    assert "runasoriginaluser" in source
+    assert "uninsdeletevalue uninsdeletekeyifempty" in source
+    assert "ReadInstalledInfoFromRoot(HKCU)" not in source
     assert "MinVersion=10.0" in source
 
 def test_runtime_dependencies_do_not_reintroduce_unused_pillow():

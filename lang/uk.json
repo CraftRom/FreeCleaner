@@ -805,5 +805,19 @@
   "estimated_selection": "Орієнтовний обсяг вибраного: {size}",
   "programs_inventory_count": "Програм: {count}",
   "programs_col_publisher": "Видавець",
-  "programs_col_estimated_size": "Орієнтовний розмір"
+  "programs_col_estimated_size": "Орієнтовний розмір",
+  "temp_rules_title": "Сценарії TEMP",
+  "temp_rules_hint": "Задай мінімальний вік файлів. Збережені сценарії зʼявляться в розділі очищення, де їх можна вибрати перед запуском.",
+  "temp_rules_no_targets": "Windows не має придатних перенесених папок TEMP або TMP на локальному стаціонарному диску.",
+  "temp_rule_age": "Старші за {days} дн.",
+  "temp_rule_off": "Сценарій вимкнено",
+  "temp_rule_title": "Перенесена папка TEMP",
+  "temp_rule_desc": "Файли старші за {days} дн. у {path}",
+  "save_changes": "Зберегти зміни",
+  "clean_section_basic": "Системне очищення",
+  "clean_section_apps": "Браузери та застосунки",
+  "clean_section_games": "Ігри та стрімінг",
+  "clean_section_deep": "Глибоке очищення",
+  "optimizer_section_windows": "Ігрові налаштування Windows",
+  "optimizer_section_registry": "Налаштування реєстру"
 }

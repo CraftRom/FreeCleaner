@@ -805,5 +805,19 @@
   "estimated_selection": "Tamaño estimado de la selección: {size}",
   "programs_inventory_count": "Programas: {count}",
   "programs_col_publisher": "Editor",
-  "programs_col_estimated_size": "Tamaño estimado"
+  "programs_col_estimated_size": "Tamaño estimado",
+  "temp_rules_title": "Reglas de TEMP",
+  "temp_rules_hint": "Elige la antigüedad mínima de los archivos. Las reglas guardadas se pueden seleccionar en Limpieza.",
+  "temp_rules_no_targets": "Windows no tiene carpetas TEMP o TMP redirigidas aptas en un disco fijo local.",
+  "temp_rule_age": "Más de {days} días",
+  "temp_rule_off": "Regla desactivada",
+  "temp_rule_title": "TEMP redirigida",
+  "temp_rule_desc": "Archivos de más de {days} días en {path}",
+  "save_changes": "Guardar cambios",
+  "clean_section_basic": "Limpieza del sistema",
+  "clean_section_apps": "Navegadores y aplicaciones",
+  "clean_section_games": "Juegos y streaming",
+  "clean_section_deep": "Limpieza profunda",
+  "optimizer_section_windows": "Juegos en Windows",
+  "optimizer_section_registry": "Ajustes del registro"
 }

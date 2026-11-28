@@ -85,3 +85,32 @@ def test_cleaner_reports_failed_actions_and_stops_remaining_work(qtbot, monkeypa
     assert window.rows[first].selected()
     assert window.rows[second].selected()
     window.close()
+
+
+def test_home_tiles_open_their_named_pages_in_compact_window(qtbot, monkeypatch):
+    from freecleaner.qt_app import APP_QSS, FreeCleanerQt, Page
+
+    monkeypatch.setattr(FreeCleanerQt, "load_config", lambda _self: {"language": "uk", "ui_animations_enabled": False})
+    monkeypatch.setattr(FreeCleanerQt, "refresh_backup_state", lambda _self: None)
+    window = FreeCleanerQt()
+    qtbot.addWidget(window)
+    window.setStyleSheet(APP_QSS)
+    window.resize(900, 500)
+    window.show()
+
+    assert window.width() == 900
+    assert window.height() == 500
+    for tile, page in (
+        (window.home_selected_metric, Page.CLEANER),
+        (window.home_optimizer_metric, Page.OPTIMIZER),
+        (window.home_backup_metric, Page.REGISTRY),
+        (window.home_diag_metric, Page.DIAGNOSTICS),
+    ):
+        window.set_page(Page.HOME)
+        tile.clicked.emit()
+        assert window.stack.currentIndex() == page
+        assert window.nav_buttons[page].isChecked()
+    window.set_page(Page.CLEANER)
+    assert window.run_btn.isVisible()
+    assert window.temp_rules_btn.isVisible()
+    window.close()
