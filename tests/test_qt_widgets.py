@@ -169,6 +169,7 @@ def test_game_mode_success_requires_readback(qtbot, monkeypatch):
 
 def test_startup_shows_only_the_styled_main_window(qapp, qtbot, monkeypatch):
     from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtGui import QPalette
     from PySide6.QtWidgets import QWidget
 
     from freecleaner.qt_app import APP_QSS, FreeCleanerQt, launch_existing_app
@@ -195,16 +196,19 @@ def test_startup_shows_only_the_styled_main_window(qapp, qtbot, monkeypatch):
         assert window.centralWidget().graphicsEffect() is None
         assert opacity == 1.0
         assert stylesheet == APP_QSS
+        assert qapp.palette().color(QPalette.Window).lightness() < 40
         window.close()
         return 0
 
     stylesheet = qapp.styleSheet()
+    palette = qapp.palette()
     monkeypatch.setattr(qapp, "exec", process_startup)
     try:
         assert launch_existing_app(qapp) == 0
     finally:
         qapp.removeEventFilter(observer)
         qapp.setStyleSheet(stylesheet)
+        qapp.setPalette(palette)
 
 
 def test_home_and_sidebar_support_keyboard_navigation(qtbot, monkeypatch):

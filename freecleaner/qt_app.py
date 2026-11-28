@@ -29,7 +29,7 @@ except Exception:  # pragma: no cover
     winreg = None  # type: ignore
 
 from PySide6.QtCore import QObject, Qt, QThread, Signal, QSize, QTimer, Property, QEvent, QPropertyAnimation, QVariantAnimation, QEasingCurve
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap, QKeySequence, QCursor
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap, QKeySequence, QCursor, QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -122,7 +122,7 @@ APP_QSS = r"""
     font-family: "Segoe UI", "Inter", "Arial";
     font-size: 13px;
 }
-QMainWindow, QWidget#Root {
+QMainWindow, QWidget#Root, QDialog {
     background: #151615;
     color: #F4F4F4;
 }
@@ -913,9 +913,9 @@ class StatusCard(QFrame):
     def __init__(self, title: str, value: str, accent_name: str = "Green") -> None:
         super().__init__()
         self.setObjectName("StatusCard")
-        self.setMinimumHeight(74)
+        self.setMinimumHeight(60)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 10, 14, 12)
+        layout.setContentsMargins(12, 7, 12, 7)
         layout.setSpacing(3)
         accent = QFrame()
         accent.setObjectName(f"StatusAccent{accent_name}")
@@ -2571,6 +2571,7 @@ class FreeCleanerQt(QMainWindow):
         self._progress_animation.setEasingCurve(QEasingCurve.OutCubic)
         self._progress_animation.valueChanged.connect(lambda value: self.progress.setValue(int(value)))
         layout.addWidget(self.result_label)
+        self.progress.hide()
         layout.addWidget(self.progress)
         actions = QHBoxLayout()
         self.run_btn = QPushButton(self.tr("clean_selected"))
@@ -3050,13 +3051,13 @@ class FreeCleanerQt(QMainWindow):
 
     def refresh_task_counts(self) -> None:
         selected_clean = len(self.selected_tasks(include_optimizer=False))
-        selected_tweaks = len([t for t in self.selected_tasks(include_optimizer=True) if t.category == "optimizer"])
+        active_tweaks = sum(state is True for state in self._status_applied_cache.values())
         if hasattr(self, "card_selected"):
             self.card_selected.set_value(str(selected_clean))
         if hasattr(self, "home_selected_metric"):
             self.home_selected_metric.metric_label.setText(str(selected_clean))  # type: ignore[attr-defined]
         if hasattr(self, "home_optimizer_metric"):
-            self.home_optimizer_metric.metric_label.setText(f"{selected_tweaks} selected")  # type: ignore[attr-defined]
+            self.home_optimizer_metric.metric_label.setText(self.trf("home_optimizer_active_fmt", count=active_tweaks))  # type: ignore[attr-defined]
 
     def on_task_row_changed(self, key: str) -> None:
         if getattr(self, "_programmatic_change", False):
@@ -3413,6 +3414,7 @@ class FreeCleanerQt(QMainWindow):
         self.result_label.setText(self.tr("cleaner_stopping"))
 
     def set_busy(self, busy: bool) -> None:
+        self.progress.setVisible(busy)
         self.cancel_cleaner_btn.setVisible(busy)
         self.cancel_cleaner_btn.setEnabled(busy)
         for btn in (
@@ -4510,6 +4512,23 @@ def launch_existing_app(app: QApplication) -> int:
     app.setApplicationDisplayName("FreeCleaner")
     app.setOrganizationName("FreeCleaner")
     app.setQuitOnLastWindowClosed(True)
+    palette = app.palette()
+    for role, color in (
+        (QPalette.Window, "#151615"),
+        (QPalette.Base, "#151615"),
+        (QPalette.AlternateBase, "#202120"),
+        (QPalette.WindowText, "#F4F4F4"),
+        (QPalette.Text, "#F4F4F4"),
+        (QPalette.Button, "#2A2B2A"),
+        (QPalette.ButtonText, "#F4F4F4"),
+        (QPalette.Highlight, "#76B900"),
+        (QPalette.HighlightedText, "#101110"),
+    ):
+        palette.setColor(role, QColor(color))
+    palette.setColor(QPalette.Disabled, QPalette.WindowText, QColor("#A8ACA5"))
+    palette.setColor(QPalette.Disabled, QPalette.Text, QColor("#A8ACA5"))
+    palette.setColor(QPalette.Disabled, QPalette.ButtonText, QColor("#A8ACA5"))
+    app.setPalette(palette)
     app.setStyleSheet(APP_QSS)
     icon = find_icon_path("app.ico") or find_icon_path("app.png")
     if icon:

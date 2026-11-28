@@ -812,5 +812,6 @@
   "optimizer_open_gamemode": "Ustawienia trybu gry",
   "optimizer_open_captures": "Ustawienia przechwytywania",
   "optimizer_open_graphics": "Ustawienia grafiki",
-  "optimizer_settings_unavailable": "Nie można otworzyć tej strony ustawień systemu Windows."
+  "optimizer_settings_unavailable": "Nie można otworzyć tej strony ustawień systemu Windows.",
+  "home_optimizer_active_fmt": "Aktywne: {count}"
 }

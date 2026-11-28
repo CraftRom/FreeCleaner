@@ -812,5 +812,6 @@
   "optimizer_open_gamemode": "Spielmodus",
   "optimizer_open_captures": "Aufzeichnungen",
   "optimizer_open_graphics": "Grafikeinstellungen",
-  "optimizer_settings_unavailable": "Diese Seite der Windows-Einstellungen konnte nicht geöffnet werden."
+  "optimizer_settings_unavailable": "Diese Seite der Windows-Einstellungen konnte nicht geöffnet werden.",
+  "home_optimizer_active_fmt": "Aktiv: {count}"
 }
