@@ -32,7 +32,7 @@ def test_ultimate_performance_reuses_a_scheme(monkeypatch, existing_plan):
     monkeypatch.setattr(logic, "IS_WINDOWS", True)
     managed = WindowsOps.FREECLEANER_ULTIMATE_POWER_SCHEME
     original = WindowsOps.ULTIMATE_POWER_SCHEME
-    existing_guid = {"original": original, "managed": managed}.get(existing_plan, "")
+    existing_guid = {"original": original, "managed": managed}.get(existing_plan)
     target = existing_guid or managed
     commands = []
 
@@ -41,7 +41,7 @@ def test_ultimate_performance_reuses_a_scheme(monkeypatch, existing_plan):
         return True
 
     def capture(args, **_kwargs):
-        return 0, existing_guid if args[1] == "/list" else f"GUID: {target}"
+        return 0, (existing_guid or WindowsOps.BALANCED_POWER_SCHEME) if args[1] == "/list" else f"GUID: {target}"
 
     monkeypatch.setattr(WindowsOps, "run_command_args", run)
     monkeypatch.setattr(WindowsOps, "run_command_capture", capture)

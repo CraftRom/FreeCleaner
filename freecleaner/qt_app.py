@@ -1047,10 +1047,6 @@ class TaskRow(QFrame):
         self.title_label.setObjectName("SectionTitle")
         self.title_label.setWordWrap(True)
         head.addWidget(self.title_label, 1)
-        self.reboot_label = QLabel("restart")
-        self.reboot_label.setObjectName("Tiny")
-        self.reboot_label.setVisible(bool(task.reboot_required))
-        head.addWidget(self.reboot_label, 0, Qt.AlignRight)
         text_box.addLayout(head)
         self.desc_label = QLabel(desc)
         self.desc_label.setObjectName("SectionSub")
@@ -1063,7 +1059,7 @@ class TaskRow(QFrame):
         if switch:
             root.addWidget(self.control, 0, Qt.AlignVCenter)
         self.setCursor(Qt.PointingHandCursor if enabled else Qt.ArrowCursor)
-        for widget in (self, self.title_label, self.desc_label, self.status_label, self.reboot_label):
+        for widget in (self, self.title_label, self.desc_label, self.status_label):
             widget.installEventFilter(self)
         self.set_availability("ready" if enabled else ("admin" if task.requires_admin else "disabled"))
         self.set_selected_property(bool(task.default) and enabled)
@@ -1664,6 +1660,7 @@ class FreeCleanerQt(QMainWindow):
         self._status_sync_token = 0
         self._status_sync_worker_active = False
         self._status_applied_cache: Dict[str, Optional[bool]] = {}
+        self._unavailable_optimizer_keys: set[str] = set()
         self._cleaning_keys: List[str] = []
         self._status_sync_pending = False
         self._last_status_sync_started_at = 0.0
@@ -1961,6 +1958,8 @@ class FreeCleanerQt(QMainWindow):
         if previous == index:
             return
         self.stack.setCurrentIndex(index)
+        if index == Page.OPTIMIZER:
+            self.defer_status_sync()
         if index == Page.PROGRAMS and not getattr(self, "_program_scan_started", False):
             QTimer.singleShot(150, self.start_program_scan)
         page = self.stack.currentWidget()
@@ -2004,6 +2003,9 @@ class FreeCleanerQt(QMainWindow):
                 QTimer.singleShot(50, self.repair_nav_icons)
         except Exception:
             pass
+        if event.type() == QEvent.ActivationChange and self.isActiveWindow():
+            if hasattr(self, "stack") and self.stack.currentIndex() == Page.OPTIMIZER:
+                self.defer_status_sync()
         super().changeEvent(event)
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt override
@@ -2218,17 +2220,6 @@ class FreeCleanerQt(QMainWindow):
         self.build_footer(parent)
 
     def build_optimizer_page(self, parent: QVBoxLayout) -> None:
-        legend = QFrame()
-        legend.setObjectName("LegendStrip")
-        legend_layout = QHBoxLayout(legend)
-        legend_layout.setContentsMargins(12, 8, 12, 8)
-        legend_layout.setSpacing(8)
-        legend_layout.addWidget(QLabel(self.tr("statuses_label")))
-        for text, tone in ((self.tr("registry_status_change_needed"), "Green"), (self.tr("registry_status_done"), "Blue"), (self.tr("registry_status_admin_only"), "Amber"), (self.tr("registry_status_unavailable"), "Grey")):
-            legend_layout.addWidget(Pill(text, tone))
-        legend_layout.addStretch(1)
-        parent.addWidget(legend)
-
         toolbar = QFrame()
         toolbar.setObjectName("Panel")
         tl = QHBoxLayout(toolbar)
@@ -2250,14 +2241,28 @@ class FreeCleanerQt(QMainWindow):
         self.optimizer_scroll, self.optimizer_inner, self.optimizer_inner_layout = self.scroll_container()
         parent.addWidget(self.optimizer_scroll, 1)
         actions = QHBoxLayout()
-        self.refresh_registry_btn = QPushButton(self.tr("task.refresh_registry_statuses.title"))
+        self.refresh_registry_btn = QPushButton(self.tr("optimizer_refresh"))
         self.refresh_registry_btn.clicked.connect(self.sync_registry_toggle_states)
         actions.addWidget(self.refresh_registry_btn)
-        hint = QLabel(self.tr("optimizer_toggle_hint"))
-        hint.setObjectName("SectionSub")
-        hint.setWordWrap(True)
-        actions.addWidget(hint, 1)
+        actions.addStretch(1)
         parent.addLayout(actions)
+        shortcuts = QHBoxLayout()
+        for label, page in (
+            ("optimizer_open_gamemode", "gaming-gamemode"),
+            ("optimizer_open_captures", "gaming-gamedvr"),
+            ("optimizer_open_graphics", "display-advancedgraphics"),
+        ):
+            button = QPushButton(self.tr(label))
+            button.setEnabled(WindowsOps.supports_ms_settings())
+            button.clicked.connect(lambda _checked=False, uri=page: self.open_optimizer_setting(uri))
+            shortcuts.addWidget(button)
+        parent.addLayout(shortcuts)
+
+    def open_optimizer_setting(self, page: str) -> None:
+        try:
+            os.startfile(f"ms-settings:{page}")  # type: ignore[attr-defined]
+        except (OSError, AttributeError):
+            self.show_toast(self.tr("optimizer_settings_unavailable"), "warning")
 
     def build_registry_page(self, parent: QVBoxLayout) -> None:
         panel = QFrame()
@@ -2908,13 +2913,17 @@ class FreeCleanerQt(QMainWindow):
             raise KeyError(section_key)
         title, desc = self.task_text(task)
         enabled = task.state != "disabled" and (not task.requires_admin or self.is_admin or (switch and task.category == "optimizer"))
-        status = "checking" if switch and task.category == "optimizer" else self.status_for_task(task)
+        status = self.status_for_task(task)
         row = TaskRow(task, title, desc, switch=switch, status=status, enabled=enabled)
         row.changed.connect(lambda key=task.key: self.on_task_row_changed(key))
         self.rows[task.key] = row
         sec = self.sections[section_key]
         sec.rows.append(row)
         sec.layout.addWidget(row)
+        if task.category == "optimizer":
+            if task.requires_admin and not self.is_admin:
+                row.control.setToolTip(self.tr("registry_status_admin_only"))
+            self.paint_optimizer_state(row)
 
     @staticmethod
     def registry_keys_for_specs(specs: Sequence[RegistryValueSpec]) -> List[str]:
@@ -2975,7 +2984,6 @@ class FreeCleanerQt(QMainWindow):
         self.section(self.cleaner_inner_layout, "clean_game", self.tr("clean_section_games"))
         self.section(self.cleaner_inner_layout, "clean_deep", self.tr("clean_section_deep"))
         self.section(self.optimizer_inner_layout, "opt_core", self.tr("optimizer_section_windows"))
-        self.section(self.optimizer_inner_layout, "opt_registry", self.tr("optimizer_section_registry"))
         self.section(self.cleaner_inner_layout, "clean_temp_rules", self.tr("temp_rules_title"))
         self.register_cleaner_tasks()
         self.refresh_temp_rows()
@@ -3150,106 +3158,38 @@ class FreeCleanerQt(QMainWindow):
             ))
 
     def register_optimizer_tasks(self) -> None:
-        # Do not mark admin-only toggles as globally disabled when the app is not
-        # elevated.  They must stay clickable so the UI can explain the admin
-        # requirement instead of looking broken/inactive.  Actual execution is
-        # still blocked in start_toggle_task().
-        state = "normal"
-        self.revert_registry_specs.clear()
-        self.revert_commands.clear()
-
-        def add_registry_task(key: str, title_key: str, desc_key: str, specs: List[RegistryValueSpec], *, supports: bool = True, reboot: bool = False, off_specs: Optional[List[RegistryValueSpec]] = None) -> None:
-            if off_specs:
-                self.revert_registry_specs[key] = off_specs
-            self.add_task(
-                "opt_registry",
-                CleanerTask(
-                    key=key,
-                    title_key=title_key,
-                    desc_key=desc_key,
-                    kind="command",
-                    category="optimizer",
-                    default=False,
-                    state=state if supports else "disabled",
-                    requires_admin=any(s.requires_admin for s in specs),
-                    registry_values=specs,
-                    registry_keys=self.registry_keys_for_specs(specs),
-                    reboot_required=reboot,
-                    command=lambda specs=specs: WindowsOps.apply_registry_values(specs),
-                    control="switch",
-                ),
-                switch=True,
-            )
-
-        add_registry_task("enable_game_mode", "task.enable_game_mode.title", "task.enable_game_mode.desc", [
-            RegistryValueSpec(r"HKCU\Software\Microsoft\GameBar", "AllowAutoGameMode", 1, label="GameBar/AllowAutoGameMode"),
-            RegistryValueSpec(r"HKCU\Software\Microsoft\GameBar", "AutoGameModeEnabled", 1, label="GameBar/AutoGameModeEnabled"),
-        ], off_specs=[
-            RegistryValueSpec(r"HKCU\Software\Microsoft\GameBar", "AllowAutoGameMode", 0, label="GameBar/AllowAutoGameMode"),
-            RegistryValueSpec(r"HKCU\Software\Microsoft\GameBar", "AutoGameModeEnabled", 0, label="GameBar/AutoGameModeEnabled"),
-        ])
-        add_registry_task("disable_gamedvr", "task.disable_gamedvr.title", "task.disable_gamedvr.desc", [
-            RegistryValueSpec(r"HKCU\System\GameConfigStore", "GameDVR_Enabled", 0, label="GameConfigStore/GameDVR_Enabled"),
-            RegistryValueSpec(r"HKCU\System\GameConfigStore", "GameDVR_FSEBehaviorMode", 2, label="GameConfigStore/FSEBehaviorMode"),
-            RegistryValueSpec(r"HKCU\System\GameConfigStore", "GameDVR_HonorUserFSEBehaviorMode", 0, label="GameConfigStore/HonorFSE"),
-            RegistryValueSpec(r"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 0, label="GameDVR/AppCaptureEnabled"),
-            RegistryValueSpec(r"HKCU\Software\Microsoft\GameBar", "ShowStartupPanel", 0, label="GameBar/ShowStartupPanel"),
-            RegistryValueSpec(r"HKLM\SOFTWARE\Policies\Microsoft\Windows\GameDVR", "AllowGameDVR", 0, label="Policy GameDVR/AllowGameDVR", requires_admin=True),
-        ], reboot=True, off_specs=[
-            RegistryValueSpec(r"HKCU\System\GameConfigStore", "GameDVR_Enabled", 1),
-            RegistryValueSpec(r"HKCU\System\GameConfigStore", "GameDVR_FSEBehaviorMode", 0),
-            RegistryValueSpec(r"HKCU\System\GameConfigStore", "GameDVR_HonorUserFSEBehaviorMode", 1),
-            RegistryValueSpec(r"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 1),
-            RegistryValueSpec(r"HKCU\Software\Microsoft\GameBar", "ShowStartupPanel", 1),
-            RegistryValueSpec(r"HKLM\SOFTWARE\Policies\Microsoft\Windows\GameDVR", "AllowGameDVR", 1, requires_admin=True),
-        ])
-        add_registry_task("disable_mouse_acceleration", "task.disable_mouse_acceleration.title", "task.disable_mouse_acceleration.desc", [
-            RegistryValueSpec(r"HKCU\Control Panel\Mouse", "MouseSpeed", "0", "REG_SZ", label="Mouse/MouseSpeed"),
-            RegistryValueSpec(r"HKCU\Control Panel\Mouse", "MouseThreshold1", "0", "REG_SZ", label="Mouse/MouseThreshold1"),
-            RegistryValueSpec(r"HKCU\Control Panel\Mouse", "MouseThreshold2", "0", "REG_SZ", label="Mouse/MouseThreshold2"),
-        ], off_specs=[
-            RegistryValueSpec(r"HKCU\Control Panel\Mouse", "MouseSpeed", "1", "REG_SZ"),
-            RegistryValueSpec(r"HKCU\Control Panel\Mouse", "MouseThreshold1", "6", "REG_SZ"),
-            RegistryValueSpec(r"HKCU\Control Panel\Mouse", "MouseThreshold2", "10", "REG_SZ"),
-        ])
-        add_registry_task("enable_hags", "task.enable_hags.title", "task.enable_hags.desc", [
-            RegistryValueSpec(r"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode", 2, label="GraphicsDrivers/HwSchMode", requires_admin=True),
-        ], supports=WindowsOps.supports_hags(), reboot=True, off_specs=[
-            RegistryValueSpec(r"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode", 1, requires_admin=True),
-        ])
-        add_registry_task("disable_power_throttling", "task.disable_power_throttling.title", "task.disable_power_throttling.desc", [
-            RegistryValueSpec(r"HKLM\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling", "PowerThrottlingOff", 1, label="PowerThrottling/PowerThrottlingOff", requires_admin=True),
-        ], supports=WindowsOps.supports_power_throttling(), reboot=True, off_specs=[
-            RegistryValueSpec(r"HKLM\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling", "PowerThrottlingOff", 0, requires_admin=True),
-        ])
-        add_registry_task("network_throttling_off", "task.network_throttling_off.title", "task.network_throttling_off.desc", [
-            RegistryValueSpec(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile", "NetworkThrottlingIndex", "0xffffffff", label="SystemProfile/NetworkThrottlingIndex", requires_admin=True),
-        ], reboot=True, off_specs=[
-            RegistryValueSpec(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile", "NetworkThrottlingIndex", 10, requires_admin=True),
-        ])
-        add_registry_task("mmcss_gaming_profile", "task.mmcss_gaming_profile.title", "task.mmcss_gaming_profile.desc", [
-            RegistryValueSpec(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile", "SystemResponsiveness", 10, label="SystemProfile/SystemResponsiveness", requires_admin=True),
-            RegistryValueSpec(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games", "GPU Priority", 8, label="Games/GPU Priority", requires_admin=True),
-            RegistryValueSpec(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games", "Priority", 6, label="Games/Priority", requires_admin=True),
-            RegistryValueSpec(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games", "Scheduling Category", "High", "REG_SZ", label="Games/Scheduling Category", requires_admin=True),
-            RegistryValueSpec(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games", "SFIO Priority", "High", "REG_SZ", label="Games/SFIO Priority", requires_admin=True),
-        ], reboot=True, off_specs=[
-            RegistryValueSpec(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile", "SystemResponsiveness", 20, requires_admin=True),
-            RegistryValueSpec(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games", "GPU Priority", 8, requires_admin=True),
-            RegistryValueSpec(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games", "Priority", 2, requires_admin=True),
-            RegistryValueSpec(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games", "Scheduling Category", "Medium", "REG_SZ", requires_admin=True),
-            RegistryValueSpec(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games", "SFIO Priority", "Normal", "REG_SZ", requires_admin=True),
-        ])
-
+        supported = "normal" if WindowsOps.supports_windows_10_or_11() else "disabled"
+        game_mode = WindowsOps.GAME_MODE_PREFERENCE
+        self.revert_registry_specs["enable_game_mode"] = [RegistryValueSpec(game_mode.key_path, game_mode.name, 0)]
         self.revert_commands.update({
             "high_perf_plan": WindowsOps.restore_balanced_power_profile,
             "ultimate_perf_plan": WindowsOps.restore_balanced_power_profile,
-            "disable_dynamic_tick_latency": WindowsOps.restore_dynamic_tick_default,
+            "mouse_acceleration": lambda: WindowsOps.set_mouse_acceleration(False),
         })
-        self.add_task("opt_core", CleanerTask(key="high_perf_plan", title_key="task.high_perf_plan.title", desc_key="task.high_perf_plan.desc", kind="command", category="optimizer", state=state if WindowsOps.supports_windows_10_or_11() else "disabled", requires_admin=True, command=lambda: WindowsOps.activate_power_scheme(WindowsOps.HIGH_PERFORMANCE_POWER_SCHEME), control="switch"), switch=True)
-        self.add_task("opt_core", CleanerTask(key="ultimate_perf_plan", title_key="task.ultimate_perf_plan.title", desc_key="task.ultimate_perf_plan.desc", kind="command", category="optimizer", state=state if WindowsOps.supports_ultimate_performance() else "disabled", requires_admin=True, command=WindowsOps.try_enable_ultimate_performance, control="switch"), switch=True)
-        self.add_task("opt_core", CleanerTask(key="purge_standby_ram", title_key="task.purge_standby_ram.title", desc_key="task.purge_standby_ram.desc", kind="command", category="optimizer", state=state, requires_admin=True, command=WindowsOps.purge_standby_memory, control="switch", instant_action=True), switch=True)
-        self.add_task("opt_core", CleanerTask(key="disable_dynamic_tick_latency", title_key="task.disable_dynamic_tick_latency.title", desc_key="task.disable_dynamic_tick_latency.desc", kind="command", category="optimizer", state=state if WindowsOps.supports_dynamic_tick_toggle() else "disabled", requires_admin=True, command=lambda: WindowsOps.set_dynamic_tick_disabled(True), reboot_required=True, control="switch"), switch=True)
+        for task in (
+            CleanerTask(
+                key="enable_game_mode", title_key="task.enable_game_mode.title", desc_key="task.enable_game_mode.desc",
+                kind="command", category="optimizer", state=supported, control="switch",
+                registry_values=[game_mode], registry_keys=[game_mode.key_path],
+            ),
+            CleanerTask(
+                key="mouse_acceleration", title_key="optimizer_mouse_title", desc_key="optimizer_mouse_desc",
+                kind="command", category="optimizer", state=supported, control="switch",
+                command=lambda: WindowsOps.set_mouse_acceleration(True),
+            ),
+            CleanerTask(
+                key="high_perf_plan", title_key="task.high_perf_plan.title", desc_key="task.high_perf_plan.desc",
+                kind="command", category="optimizer", state=supported, control="switch", requires_admin=True,
+                command=lambda: WindowsOps.activate_power_scheme(WindowsOps.HIGH_PERFORMANCE_POWER_SCHEME),
+            ),
+            CleanerTask(
+                key="ultimate_perf_plan", title_key="task.ultimate_perf_plan.title", desc_key="task.ultimate_perf_plan.desc",
+                kind="command", category="optimizer", control="switch", requires_admin=True,
+                state="normal" if WindowsOps.supports_ultimate_performance() else "disabled",
+                command=WindowsOps.try_enable_ultimate_performance,
+            ),
+        ):
+            self.add_task("opt_core", task, switch=True)
 
     # ------------------------- statuses and operations -------------------------
     def defer_status_sync(self, delay_ms: int = 0) -> None:
@@ -3260,12 +3200,14 @@ class FreeCleanerQt(QMainWindow):
         powercfg/BCDEdit probes from running dozens of times when a user toggles
         several switches quickly, while still leaving the UI responsive.
         """
-        if self._status_sync_pending:
+        if self._closing or self._status_sync_pending:
             log_qa_event("status_sync_coalesced", delay_ms=delay_ms)
             return
         self._status_sync_pending = True
 
         def run() -> None:
+            if self._closing:
+                return
             now = time.monotonic()
             min_gap = 0.9
             remaining_ms = int(max(0.0, min_gap - (now - float(getattr(self, "_last_status_sync_started_at", 0.0)))) * 1000)
@@ -3299,184 +3241,89 @@ class FreeCleanerQt(QMainWindow):
             return active_guid in {WindowsOps.ULTIMATE_POWER_SCHEME, WindowsOps.FREECLEANER_ULTIMATE_POWER_SCHEME}
         return None
 
-    def command_task_applied(self, task: CleanerTask) -> Optional[bool]:
-        # GUI code must not synchronously run powercfg/BCDEdit.  The async
-        # status worker fills _status_applied_cache and this method only reads
-        # that cached result.  This prevents short UI freezes when the user
-        # clicks or navigates while Windows command probes are running.
-        if task.instant_action:
-            return False
-        if task.requires_admin and not self.is_admin and task.key == "disable_dynamic_tick_latency":
-            return None
-        if task.key in getattr(self, "_status_applied_cache", {}):
-            return self._status_applied_cache.get(task.key)
-        return None
+    def read_optimizer_state(self, key: str, active_guid: Optional[str] = None) -> Optional[bool]:
+        if key == "enable_game_mode":
+            return WindowsOps.game_mode_state()
+        if key == "mouse_acceleration":
+            return WindowsOps.mouse_acceleration_state()
+        return self.power_scheme_task_applied(key, active_guid)
+
+    def optimizer_status(self, task: CleanerTask) -> Tuple[str, str, str]:
+        if task.state == "disabled" or task.key in self._unavailable_optimizer_keys:
+            return self.tr("optimizer_unavailable"), "Grey", "disabled"
+        applied = self._status_applied_cache.get(task.key)
+        if applied is True:
+            return self.tr("optimizer_active"), "Green", "applied"
+        if applied is False:
+            return self.tr("optimizer_inactive"), "Grey", "ready"
+        return self.tr("optimizer_unknown"), "Amber", "ready"
 
     def status_for_task(self, task: CleanerTask) -> str:
-        # This method is called from paint/update paths.  Never run registry,
-        # powercfg or BCDEdit probes here; the async status worker owns them.
+        if task.category == "optimizer":
+            return self.optimizer_status(task)[0]
         if task.requires_admin and not self.is_admin:
             return self.tr("registry_status_admin_only")
         if task.state == "disabled":
-            return self.tr("registry_status_unavailable") if task.registry_values else "disabled"
-        if task.category == "optimizer" and task.control == "switch":
-            applied = self.command_task_applied(task)
-            if applied is True:
-                return self.tr("registry_status_done")
-            if applied is False:
-                return self.tr("registry_status_change_needed")
-            return "checking"
-        if task.registry_values:
-            return self.tr("registry_status_change_needed")
-        if task.category == "optimizer" and task.kind != "directory":
-            applied = self.command_task_applied(task)
-            if applied is True:
-                return self.tr("registry_status_done")
-            if applied is False:
-                return self.tr("registry_status_change_needed")
-            return "action"
-        if task.paths or task.path:
-            return "clean"
-        return "action"
+            return "disabled"
+        return "clean" if task.paths or task.path else "action"
 
-    def _snapshot_status_tasks(self) -> List[Dict[str, Any]]:
-        snapshot: List[Dict[str, Any]] = []
-        busy = set(getattr(self, "toggle_jobs", {}).keys())
-        for task in self.tasks.values():
-            if task.category != "optimizer" or task.control != "switch":
-                continue
-            if task.key in busy:
-                log_qa_event("status_sync_skip_busy_toggle", key=task.key)
-                continue
-            snapshot.append({
-                "key": task.key,
-                "state": task.state,
-                "requires_admin": bool(task.requires_admin),
-                "instant_action": bool(task.instant_action),
-                "registry_values": list(task.registry_values or []),
-            })
-        return snapshot
+    def paint_optimizer_state(self, row: TaskRow) -> None:
+        checked = self._status_applied_cache.get(row.task.key) is True
+        self.rollback_toggle_control(row, checked)
+        text, tone, availability = self.optimizer_status(row.task)
+        row.set_availability(availability)
+        row.status_label.set_status(text, tone)
 
     def start_status_sync_worker(self) -> None:
-        if getattr(self, "_status_sync_worker_active", False):
-            self._status_sync_pending = True
-            log_qa_event("status_sync_worker_coalesced")
-            return
-        token = int(getattr(self, "_status_sync_token", 0)) + 1
+        token = self._status_sync_token + 1
         self._status_sync_token = token
         self._status_sync_worker_active = True
-        snapshot = self._snapshot_status_tasks()
-        is_admin = bool(self.is_admin)
-        log_action("status_sync_start")
-        log_qa_event("status_sync_start", token=token, active_toggles=list(getattr(self, "toggle_jobs", {}).keys()), tasks=len(snapshot), async_worker=True)
+        keys = tuple(task.key for task in self.tasks.values() if task.category == "optimizer" and task.state != "disabled")
 
         def worker() -> None:
-            started = time.monotonic()
-            result: Dict[str, Any] = {"token": token, "items": {}, "elapsed_ms": 0}
+            states: Dict[str, Optional[bool]] = {}
+            unavailable: set[str] = set()
             try:
-                needs_power = any(item["key"] in {"high_perf_plan", "ultimate_perf_plan"} for item in snapshot)
+                needs_power = "high_perf_plan" in keys or "ultimate_perf_plan" in keys
                 active_guid = WindowsOps.active_power_scheme_guid() if needs_power else None
-                for item in snapshot:
-                    key = str(item.get("key") or "")
-                    registry_values = item.get("registry_values") or []
+                schemes = WindowsOps.available_power_scheme_guids() if "high_perf_plan" in keys else None
+                if schemes is not None and WindowsOps.HIGH_PERFORMANCE_POWER_SCHEME not in schemes and active_guid != WindowsOps.HIGH_PERFORMANCE_POWER_SCHEME:
+                    unavailable.add("high_perf_plan")
+                for key in keys:
                     try:
-                        if registry_values:
-                            statuses = WindowsOps.registry_statuses(registry_values)
-                            applied = bool(statuses) and all(s.get("matches") for s in statuses)
-                            result["items"][key] = {"kind": "registry", "applied": applied, "statuses": statuses}
-                            log_qa_event("status_sync_registry", key=key, applied=applied, statuses=statuses)
-                            continue
-
-                        if item.get("instant_action"):
-                            result["items"][key] = {"kind": "command", "applied": False}
-                            log_qa_event("status_sync_command", key=key, applied=False)
-                            continue
-
-                        if key == "disable_dynamic_tick_latency":
-                            # BCDEdit can return Access denied or stall depending on BCD store
-                            # policy. Do not probe it during passive status sync; only the
-                            # explicit toggle worker may run BCDEdit. This keeps UI clicks safe.
-                            result["items"][key] = {"kind": "command", "applied": None, "boot_status_probe_skipped": True}
-                            log_qa_event("status_sync_command_skipped_boot_probe", key=key, admin=is_admin)
-                            continue
-
-                        applied = self.power_scheme_task_applied(key, active_guid)
-                        result["items"][key] = {"kind": "command", "applied": applied}
-                        log_qa_event("status_sync_command", key=key, applied=applied)
+                        states[key] = self.read_optimizer_state(key, active_guid)
                     except Exception as exc:
-                        result["items"][key] = {"kind": "error", "applied": None, "error": str(exc)}
-                        log_error(f"status sync failed for {key}: {exc}")
-                result["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-                self.status_bridge.finished.emit(token, result)
+                        log_error(f"optimizer status read failed for {key}: {exc}")
+                        states[key] = None
             except Exception as exc:
-                import traceback
-                detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-                log_error(detail)
-                self.status_bridge.failed.emit(token, detail or str(exc))
+                if not self._closing:
+                    self.status_bridge.failed.emit(token, str(exc))
+                return
+            if not self._closing:
+                self.status_bridge.finished.emit(token, {"states": states, "unavailable": unavailable})
 
         threading.Thread(target=worker, name="FreeCleanerStatusSync", daemon=True).start()
 
     def sync_registry_toggle_states(self) -> None:
-        """Public refresh entry point: run status probes off the GUI thread."""
-        self.defer_status_sync(0)
+        self.defer_status_sync()
 
     def on_status_sync_failed(self, token: int, error: str) -> None:
-        if token != getattr(self, "_status_sync_token", token):
-            return
-        self._status_sync_worker_active = False
-        log_error(f"status sync worker failed: {error}")
-        log_action("status_sync_complete")
-        log_qa_event("status_sync_complete", token=token, failed=True)
-        if getattr(self, "_status_sync_pending", False):
-            self._status_sync_pending = False
-            self.defer_status_sync(350)
+        log_error(f"optimizer status read failed: {error}")
+        self.on_status_sync_ready(token, {})
 
     def on_status_sync_ready(self, token: int, result: Dict[str, Any]) -> None:
-        if token != getattr(self, "_status_sync_token", token):
-            log_qa_event("status_sync_stale_result_ignored", token=token, current=getattr(self, "_status_sync_token", None))
+        if token != self._status_sync_token or self._closing:
             return
         self._status_sync_worker_active = False
-        items = result.get("items") or {}
-        try:
-            for task in self.tasks.values():
-                if task.category != "optimizer" or task.control != "switch":
-                    continue
-                row = self.rows.get(task.key)
-                if not row or task.key in getattr(self, "toggle_jobs", {}) or self.toggle_group_busy(task.key):
-                    continue
-                row.control.setEnabled(self.row_base_enabled(row))
-                item = items.get(task.key) or {}
-                applied = item.get("applied") if isinstance(item, dict) else None
-                self._status_applied_cache[task.key] = applied if applied is None else bool(applied)
-                if applied is not None:
-                    was_blocked = row.control.blockSignals(True)
-                    try:
-                        row.control.setChecked(bool(applied))
-                    finally:
-                        row.control.blockSignals(was_blocked)
-                    row.set_selected_property(bool(applied) and row.control.isEnabled())
-                    row.update_status(self.tr("registry_status_done") if applied else self.tr("registry_status_change_needed"))
-                else:
-                    if task.requires_admin and not self.is_admin:
-                        status = self.tr("registry_status_admin_only")
-                    elif task.state == "disabled":
-                        status = self.tr("registry_status_unavailable") if task.registry_values else "disabled"
-                    elif isinstance(item, dict) and any((s.get("status") == "access_denied") for s in (item.get("statuses") or [])):
-                        status = self.tr("registry_status_access_denied")
-                    else:
-                        status = "action" if not task.registry_values else self.tr("registry_status_change_needed")
-                    row.update_status(status)
-                    row.set_selected_property(row.control.isChecked() and row.control.isEnabled())
-                row.control.update()
-        finally:
-            pass
+        self._unavailable_optimizer_keys = set(result.get("unavailable", ()))
+        states = result.get("states", {})
+        for key, row in self.rows.items():
+            if row.task.category != "optimizer" or key in self.toggle_jobs or self.toggle_group_busy(key):
+                continue
+            self._status_applied_cache[key] = states.get(key)
+            self.paint_optimizer_state(row)
+        self.refresh_optimizer_interactivity()
         self.refresh_task_counts()
-        self.log(self.tr("registry_status_refresh_ok"))
-        log_action("status_sync_complete")
-        log_qa_event("status_sync_complete", token=token, elapsed_ms=result.get("elapsed_ms"), async_worker=True)
-        if getattr(self, "_status_sync_pending", False):
-            self._status_sync_pending = False
-            self.defer_status_sync(350)
 
     def selected_tasks(self, *, include_optimizer: bool = True) -> List[CleanerTask]:
         selected = []
@@ -3491,7 +3338,8 @@ class FreeCleanerQt(QMainWindow):
         self.setUpdatesEnabled(False)
         try:
             for row in self.rows.values():
-                row.set_selected(False)
+                if row.task.category != "optimizer":
+                    row.set_selected(False)
         finally:
             self.setUpdatesEnabled(True)
             self._programmatic_change = False
@@ -3578,7 +3426,7 @@ class FreeCleanerQt(QMainWindow):
     def row_base_enabled(self, row: TaskRow) -> bool:
         task = row.task
         admin_prompt_allowed = row.switch_mode and task.category == "optimizer"
-        return bool(task.state != "disabled" and (not task.requires_admin or self.is_admin or admin_prompt_allowed))
+        return bool(task.state != "disabled" and task.key not in self._unavailable_optimizer_keys and (not task.requires_admin or self.is_admin or admin_prompt_allowed))
 
     def rollback_toggle_control(self, row: TaskRow, value: bool) -> None:
         row.control.blockSignals(True)
@@ -3594,16 +3442,11 @@ class FreeCleanerQt(QMainWindow):
         # in parallel; each still has its own row lock.
         if key in {"high_perf_plan", "ultimate_perf_plan"}:
             return "power-policy"
-        if key == "disable_dynamic_tick_latency":
-            return "boot-policy"
         task = self.tasks.get(key)
         if task and task.registry_values:
             first = task.registry_values[0]
             return f"registry:{first.key_path.casefold()}:{first.name.casefold()}"
         return f"toggle:{key}"
-
-    def toggle_group_keys(self, group: str) -> List[str]:
-        return [k for k, task in self.tasks.items() if task.category == "optimizer" and self.toggle_action_group(k) == group]
 
     def toggle_group_cooling(self, group: str) -> bool:
         until = float(getattr(self, "_toggle_group_cooldown_until", {}).get(group, 0.0) or 0.0)
@@ -3698,7 +3541,6 @@ class FreeCleanerQt(QMainWindow):
         row = self.rows.get(key)
         if row:
             row.set_running(True)
-        self.set_progress_value(percent, animated=True)
         if text:
             self.log(text)
         log_qa_event("toggle_progress", key=key, percent=percent, text=text)
@@ -3706,63 +3548,19 @@ class FreeCleanerQt(QMainWindow):
     def on_toggle_finished(self, key: str, result: Dict[str, Any], thread: QThread, worker: Worker) -> None:
         self.toggle_jobs.pop(key, None)
         self.mark_toggle_group_cooldown(key)
-        log_qa_event("toggle_finished", key=key, result=result, remaining=list(self.toggle_jobs.keys()))
         row = self.rows.get(key)
-        task = self.tasks.get(key)
-        ok = bool(result.get("ok"))
-        requested_enabled = bool(result.get("enabled"))
-        previous = bool(result.get("previous_state"))
-        verified_state: Optional[bool] = None
-        final_status = "ready"
-        if row and task:
-            row.set_running(False)
-            row.control.setEnabled(self.row_base_enabled(row) and not self.toggle_group_busy(key))
-            if ok and not task.instant_action:
-                # Do not run any registry/powercfg/BCDEdit verification on the GUI
-                # thread.  The async status worker will verify and repaint shortly
-                # after.  This keeps the click handler constant-time.
-                verified_state = None
-            row.control.blockSignals(True)
-            if task.instant_action:
-                row.control.setChecked(False)
-                final_status = "ready" if ok else self.status_for_task(task)
-            elif verified_state is not None:
-                row.control.setChecked(bool(verified_state))
-                final_status = self.tr("registry_status_done") if verified_state else self.tr("registry_status_change_needed")
-            elif ok:
-                row.control.setChecked(requested_enabled)
-                final_status = self.tr("registry_status_done") if requested_enabled else self.tr("registry_status_change_needed")
-            else:
-                row.control.setChecked(previous)
-                final_status = self.status_for_task(task)
-            row.control.blockSignals(False)
-            row.set_selected_property(row.control.isChecked() and row.control.isEnabled())
-            row.update_status(final_status)
-            row.control.update()
+        if row:
+            self._status_applied_cache[key] = result.get("verified")
+            self.paint_optimizer_state(row)
         self.refresh_task_counts()
         self.refresh_backup_state()
-        log_action({"toggle": key, "ok": ok, "requested_enabled": requested_enabled, "verified": verified_state})
-        self.show_toast(self.tr("toggle_applied") if ok else self.tr("toggle_apply_failed"), "success" if ok else "error")
-        self.refresh_optimizer_interactivity()
-        # Let QThread.quit()/deleteLater and power policy broadcasts settle before a full status probe.
+        ok = bool(result.get("ok"))
+        self.show_toast(self.tr("toggle_applied" if ok else "toggle_apply_failed"), "success" if ok else "error")
         self.defer_status_sync(1400)
 
     def on_toggle_failed(self, key: str, error: str, thread: QThread, worker: Worker) -> None:
-        self.toggle_jobs.pop(key, None)
-        self.mark_toggle_group_cooldown(key)
-        log_qa_event("toggle_failed", key=key, error=error, remaining=list(self.toggle_jobs.keys()))
-        row = self.rows.get(key)
-        if row:
-            row.set_running(False)
-            row.control.setEnabled(self.row_base_enabled(row) and not self.toggle_group_busy(key))
-            row.update_status(self.status_for_task(row.task))
-            row.set_selected_property(row.control.isChecked() and row.control.isEnabled())
-            row.control.update()
-        self.log(error)
-        log_error(f"toggle failed: {key}\n{error}")
-        self.show_toast(self.tr("toggle_error_details"), "error")
-        self.refresh_optimizer_interactivity()
-        self.defer_status_sync(1400)
+        log_error(f"toggle failed: {key}: {error}")
+        self.on_toggle_finished(key, {"ok": False, "verified": None}, thread, worker)
 
     def start_toggle_task(self, key: str, enable: bool) -> None:
         task = self.tasks.get(key)
@@ -3783,11 +3581,11 @@ class FreeCleanerQt(QMainWindow):
             return
         if task.requires_admin and not self.is_admin:
             self.rollback_toggle_control(row, previous_state)
-            row.update_status(self.tr("registry_status_admin_only"))
+            self.paint_optimizer_state(row)
             log_action({"toggle_blocked_admin_required": key})
             self.show_toast(self.tr("admin_required_short"), "warning")
             return
-        if task.state == "disabled":
+        if task.state == "disabled" or key in self._unavailable_optimizer_keys:
             self.rollback_toggle_control(row, previous_state)
             self.show_toast(self.tr("tweak_unavailable_system"), "warning")
             return
@@ -3805,28 +3603,24 @@ class FreeCleanerQt(QMainWindow):
         row.control.update()
 
         def job(emit: Callable[[int, str], None]) -> Dict[str, Any]:
-            emit(5, f"{title}: {'ON' if enable else 'OFF'}")
-            reg_keys = self.registry_keys_for_specs(specs or [])
-            if reg_keys:
-                backup = WindowsOps.backup_registry_keys(reg_keys)
+            power = self.toggle_action_group(key) == "power-policy"
+            active_guid = WindowsOps.active_power_scheme_guid() if power else None
+            current = self.read_optimizer_state(key, active_guid)
+            if current is enable:
+                return {"ok": True, "verified": current}
+            if power and not enable and current is None:
+                return {"ok": False, "verified": None}
+            if specs:
+                backup = WindowsOps.backup_registry_keys(self.registry_keys_for_specs(specs))
                 emit(18, self.trf("registry_backup_created", path=backup) if backup else self.tr("registry_backup_failed"))
                 if not backup:
-                    return {"op": "toggle", "toggle_key": key, "ok": False, "enabled": enable, "previous_state": previous_state}
-            ok = True
-            if specs:
-                ok = all(WindowsOps.apply_registry_values(specs) or [False])
-            elif command:
-                result = command()
-                ok = _operation_result_ok(result, f"toggle:{key}")
-            emit(100, f"{title}: {'OK' if ok else 'FAIL'}")
-            return {
-                "op": "toggle",
-                "toggle_key": key,
-                "ok": bool(ok),
-                "enabled": enable,
-                "previous_state": previous_state,
-                "momentary": bool(task.instant_action),
-            }
+                    return {"ok": False, "verified": current}
+                changed = all(WindowsOps.apply_registry_values(specs))
+            else:
+                changed = command is not None and _operation_result_ok(command(), f"toggle:{key}")
+            active_guid = WindowsOps.active_power_scheme_guid() if power else None
+            verified = self.read_optimizer_state(key, active_guid)
+            return {"ok": changed and verified is enable, "verified": verified}
 
         self.run_toggle_worker(key, job)
 
@@ -3929,8 +3723,7 @@ class FreeCleanerQt(QMainWindow):
             if btn:
                 btn.setEnabled(not busy)
         for row in getattr(self, "rows", {}).values():
-            admin_prompt_allowed = row.switch_mode and row.task.category == "optimizer"
-            base_enabled = row.task.state != "disabled" and (not row.task.requires_admin or self.is_admin or admin_prompt_allowed)
+            base_enabled = self.row_base_enabled(row)
             group_busy = row.task.category == "optimizer" and self.toggle_group_busy(row.task.key)
             row_busy = bool(busy and row.task.category != "optimizer") or row.task.key in getattr(self, "toggle_jobs", {}) or group_busy
             row.control.setEnabled(base_enabled and not row_busy)
@@ -3939,7 +3732,7 @@ class FreeCleanerQt(QMainWindow):
             # Repaint rows after transient busy-disable so they do not stay grey.
             for row in getattr(self, "rows", {}).values():
                 if row.task.category == "optimizer" and row.task.key not in getattr(self, "toggle_jobs", {}) and not self.toggle_group_busy(row.task.key):
-                    row.update_status(self.status_for_task(row.task))
+                    self.paint_optimizer_state(row)
 
     def on_background_progress(self, _percent: int, text: str) -> None:
         payload_text = str(text or "")
@@ -4174,7 +3967,6 @@ class FreeCleanerQt(QMainWindow):
         self.thread = None
         self.worker = None
         self.set_busy(False)
-        self.defer_status_sync(0)
 
     def on_worker_progress(self, percent: int, text: str) -> None:
         self.set_progress_value(percent, animated=True)
