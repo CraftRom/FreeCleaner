@@ -5,6 +5,9 @@ Current package: 1.2.0.0-build-60 — Audit fixes: optimizes Programs scanning, 
 
 ## Current source and Windows 11 compatibility
 
+FreeCleaner prepares the Qt theme and main window before the first visible frame. It opens directly to Home. Keyboard shortcuts **Alt+1–7** switch pages and **Ctrl+F** focuses the search field in Cleaner, Programs, or Optimizer. The motion setting controls switch and progress transitions.
+
+
 - Analyze estimates the logical size of files in the selected cache folders. Clean asks for confirmation, then makes one deletion pass. The result shows deleted file size, skipped items and errors. Stop cancels the remaining work after the active Windows command returns.
 - The temporary-file targets are `%LOCALAPPDATA%\Temp` and `%WINDIR%\Temp`. The latter is opt-in and needs elevation. Busy files and directory links are skipped during cleanup.
 - The Installed programs view reads Windows uninstall records and shows the size reported by each installer when available. It can open installation folders.

@@ -1,15 +1,13 @@
 """Qt application layer for FreeCleaner.
 
 Full PySide6 frontend for the Windows cleanup, diagnostics and registry logic.
-The interface uses a modern dark navigation rail, NVIDIA-App-like settings
-structure, startup splash, animated toggles, availability states and explicit
-administrator-mode entry points.
+The interface provides keyboard navigation, preference controls, diagnostics
+and explicit administrator-mode entry points.
 """
 
 from __future__ import annotations
 
 import concurrent.futures
-import ctypes
 import json
 import locale
 import os
@@ -31,7 +29,7 @@ except Exception:  # pragma: no cover
     winreg = None  # type: ignore
 
 from PySide6.QtCore import QObject, Qt, QThread, Signal, QSize, QTimer, Property, QEvent, QPropertyAnimation, QVariantAnimation, QEasingCurve
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap, QKeySequence, QCursor
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -61,7 +59,6 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QTextEdit,
     QTabWidget,
-    QGraphicsOpacityEffect,
     QToolButton,
     QStyle,
     QVBoxLayout,
@@ -138,25 +135,19 @@ QFrame#NavRail {
     border-right: 1px solid #2A2B2A;
 }
 QToolButton#NavButton {
-    color: #BEBEBE;
+    color: #DFE4DA;
     background: transparent;
-    border: 0;
-    border-left: 3px solid transparent;
-    padding: 6px 0px 6px 0px;
-    margin: 0px;
-    text-align: center;
-    font-size: 11px;
-    min-width: 78px;
-    max-width: 78px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 5px 10px;
+    text-align: left;
+    font-weight: 600;
 }
-QToolButton#NavButton:hover {
-    background: #202120;
-    color: #FFFFFF;
-}
+QToolButton#NavButton:hover { background: #262C24; }
 QToolButton#NavButton:checked {
-    background: #1D2417;
-    border-left: 3px solid #76B900;
-    color: #FFFFFF;
+    background: #26381B;
+    border-color: #537538;
+    color: #F2FFE8;
 }
 QToolButton#WindowIconButton {
     background: transparent;
@@ -191,13 +182,13 @@ QLabel#SectionTitle {
 QFrame#Panel, QFrame#StatusCard, QFrame#TaskRow, QFrame#RegistryPanel, QFrame#SettingsSection {
     background: #1A1B1A;
     border: 1px solid #2C2D2C;
-    border-radius: 0px;
+    border-radius: 7px;
 }
 QFrame#SettingsCard {
     background: #1A1B1A;
     border: 1px solid #2C2D2C;
     border-left: 3px solid transparent;
-    border-radius: 0px;
+    border-radius: 7px;
 }
 QFrame#SettingsCard:hover {
     background: #202120;
@@ -250,7 +241,7 @@ QFrame#AccentRed, QFrame#StatusAccentRed { background: #EF4444; }
 QFrame#ThinSeparator { background: #2C2D2C; min-height: 1px; max-height: 1px; }
 QLabel#PillGreen, QLabel#PillBlue, QLabel#PillAmber, QLabel#PillRed, QLabel#PillGrey {
     padding: 4px 10px;
-    border-radius: 0px;
+    border-radius: 7px;
     font-size: 11px;
     font-weight: 800;
 }
@@ -262,7 +253,7 @@ QLabel#PillGrey { color: #D7D7D7; background: #333433; }
 QPushButton, QToolButton#PlainButton {
     background: #2A2B2A;
     border: 1px solid #3A3B3A;
-    border-radius: 0px;
+    border-radius: 7px;
     color: #F5F5F5;
     padding: 9px 14px;
     font-weight: 700;
@@ -303,10 +294,15 @@ QLineEdit, QComboBox, QTextEdit, QPlainTextEdit, QListWidget, QTreeWidget {
     background: #202120;
     color: #F7F7F7;
     border: 1px solid #343534;
-    border-radius: 0px;
+    border-radius: 7px;
     selection-background-color: #76B900;
     selection-color: #101110;
 }
+QPushButton:focus, QPushButton#PrimaryButton:focus, QPushButton#ActionTile:focus,
+QToolButton#NavButton:focus, QLineEdit:focus, QComboBox:focus, QListWidget:focus, QTreeWidget:focus {
+    border: 1px solid #B6E682;
+}
+QCheckBox::indicator:focus { border-color: #B6E682; }
 QLineEdit { padding: 9px 10px; }
 QTreeWidget { alternate-background-color: #1B1C1B; outline: 0; }
 QTreeWidget::item { padding: 7px 6px; border-bottom: 1px solid #272827; }
@@ -340,7 +336,7 @@ QTabBar::tab:selected { color: #FFFFFF; border-bottom: 3px solid #76B900; }
 QProgressBar {
     background: #303130;
     border: 0;
-    border-radius: 0px;
+    border-radius: 7px;
     height: 8px;
     text-align: center;
     color: transparent;
@@ -394,18 +390,18 @@ QFrame#HomeHero {
     background: #1D1E1D;
     border: 1px solid #2F302F;
     border-left: 4px solid #76B900;
-    border-radius: 0px;
+    border-radius: 7px;
 }
-QFrame#ActionTile {
+QPushButton#ActionTile {
     background: #1A1B1A;
     border: 1px solid #2C2D2C;
-    border-radius: 0px;
+    border-radius: 7px;
 }
-QFrame#ActionTile:hover {
+QPushButton#ActionTile:hover {
     background: #222322;
     border-color: #76B900;
 }
-QFrame#ActionTile[pressed="true"] {
+QPushButton#ActionTile:pressed {
     background: #202A17;
     border-color: #86D000;
 }
@@ -464,7 +460,7 @@ QLabel#TextLinkLabel {
     padding: 7px 0px;
     font-weight: 800;
 }
-QFrame#ActionTile:hover QLabel#TextLinkLabel { color: #FFFFFF; }
+QPushButton#ActionTile:hover QLabel#TextLinkLabel { color: #FFFFFF; }
 
 """
 
@@ -480,169 +476,25 @@ def _operation_result_ok(value: Any, operation: str) -> bool:
 
 
 class UiFx:
-    """Small, safe UI animation helpers.
-
-    These animations intentionally use short opacity fades only. They avoid GPU-heavy
-    blur/slide effects and keep the Qt event loop responsive even on low-end systems.
-    """
+    """Shared motion settings for switch and progress transitions."""
 
     enabled = os.environ.get("FREECLEANER_DISABLE_UI_ANIMATIONS") != "1"
     duration_ms = 150
 
-    @classmethod
-    def fade_in(cls, widget: QWidget, duration: Optional[int] = None) -> None:
-        if widget is None:
-            return
-        if not cls.enabled:
-            widget.setVisible(True)
-            return
-        duration = int(duration or cls.duration_ms)
-        token = int(getattr(widget, "_fc_fx_token", 0) or 0) + 1
-        widget._fc_fx_token = token  # type: ignore[attr-defined]
-        try:
-            widget.setVisible(True)
-            effect = widget.graphicsEffect()
-            if not isinstance(effect, QGraphicsOpacityEffect):
-                effect = QGraphicsOpacityEffect(widget)
-                widget.setGraphicsEffect(effect)
-            effect.setOpacity(0.0)
-            anim = QPropertyAnimation(effect, b"opacity", widget)
-            anim.setDuration(max(60, duration))
-            anim.setStartValue(0.0)
-            anim.setEndValue(1.0)
-            anim.setEasingCurve(QEasingCurve.OutCubic)
-            def finish() -> None:
-                try:
-                    if getattr(widget, "_fc_fx_token", None) != token:
-                        return
-                    effect.setOpacity(1.0)
-                    # Remove the effect after show so text/icon rendering stays native.
-                    if widget.graphicsEffect() is effect:
-                        widget.setGraphicsEffect(None)
-                except Exception:
-                    pass
-            anim.finished.connect(finish)
-            widget._fc_fade_anim = anim  # type: ignore[attr-defined]
-            anim.start()
-        except Exception:
-            widget.setVisible(True)
 
-    @classmethod
-    def soft_reveal(cls, widget: QWidget, duration: int = 170) -> None:
-        """Reveal a page without an opacity-zero flash."""
-        if widget is None or not cls.enabled:
-            if widget is not None:
-                widget.setVisible(True)
-            return
-        try:
-            effect = widget.graphicsEffect()
-            if not isinstance(effect, QGraphicsOpacityEffect):
-                effect = QGraphicsOpacityEffect(widget)
-                widget.setGraphicsEffect(effect)
-            effect.setOpacity(0.88)
-            animation = QPropertyAnimation(effect, b"opacity", widget)
-            animation.setDuration(max(90, int(duration)))
-            animation.setStartValue(0.88)
-            animation.setEndValue(1.0)
-            animation.setEasingCurve(QEasingCurve.OutCubic)
-            animation.finished.connect(lambda: widget.setGraphicsEffect(None) if widget.graphicsEffect() is effect else None)
-            widget._fc_page_reveal_animation = animation  # type: ignore[attr-defined]
-            animation.start()
-        except RuntimeError:
-            widget.setVisible(True)
+class ClickableTile(QPushButton):
+    """A native button with title and metric content."""
 
-    @classmethod
-    def fade_out(cls, widget: QWidget, duration: Optional[int] = None) -> None:
-        if widget is None:
-            return
-        if not cls.enabled:
-            widget.setVisible(False)
-            return
-        duration = int(duration or cls.duration_ms)
-        token = int(getattr(widget, "_fc_fx_token", 0) or 0) + 1
-        widget._fc_fx_token = token  # type: ignore[attr-defined]
-        try:
-            effect = widget.graphicsEffect()
-            if not isinstance(effect, QGraphicsOpacityEffect):
-                effect = QGraphicsOpacityEffect(widget)
-                widget.setGraphicsEffect(effect)
-            effect.setOpacity(1.0)
-            anim = QPropertyAnimation(effect, b"opacity", widget)
-            anim.setDuration(max(60, duration))
-            anim.setStartValue(1.0)
-            anim.setEndValue(0.0)
-            anim.setEasingCurve(QEasingCurve.OutCubic)
-            def finish() -> None:
-                try:
-                    if getattr(widget, "_fc_fx_token", None) != token:
-                        return
-                    widget.setVisible(False)
-                    if widget.graphicsEffect() is effect:
-                        widget.setGraphicsEffect(None)
-                except Exception:
-                    pass
-            anim.finished.connect(finish)
-            widget._fc_fade_anim = anim  # type: ignore[attr-defined]
-            anim.start()
-        except Exception:
-            widget.setVisible(False)
-
-    @classmethod
-    def set_visible(cls, widget: QWidget, visible: bool, *, animated: bool = True, duration: Optional[int] = None) -> None:
-        if visible:
-            if not widget.isVisible() and animated:
-                cls.fade_in(widget, duration)
-            else:
-                widget.setVisible(True)
-        else:
-            if widget.isVisible() and animated:
-                cls.fade_out(widget, duration)
-            else:
-                widget.setVisible(False)
-
-
-class ClickableTile(QFrame):
-    clicked = Signal()
-
-    def __init__(self) -> None:
+    def __init__(self, name: str) -> None:
         super().__init__()
+        self.setObjectName("ActionTile")
         self.setCursor(Qt.PointingHandCursor)
-        self.setFocusPolicy(Qt.StrongFocus)
-        self.setProperty("pressed", "false")
-        self.setAccessibleName("Home navigation tile")
-
-    def _set_pressed(self, value: bool) -> None:
-        prop = "true" if value else "false"
-        if self.property("pressed") == prop:
-            return
-        self.setProperty("pressed", prop)
-        self.style().unpolish(self)
-        self.style().polish(self)
-
-    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt override
-        if event.button() == Qt.LeftButton:
-            self._set_pressed(True)
-            event.accept()
-            return
-        super().mousePressEvent(event)
-
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt override
-        if event.button() == Qt.LeftButton:
-            inside = self.rect().contains(event.position().toPoint()) if hasattr(event, "position") else self.rect().contains(event.pos())
-            self._set_pressed(False)
-            if inside:
-                self.clicked.emit()
-                event.accept()
-                return
-        super().mouseReleaseEvent(event)
-
-    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt override
-        self._set_pressed(False)
-        super().leaveEvent(event)
+        self.setAccessibleName(name)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt override
-        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
-            self.clicked.emit()
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and not event.isAutoRepeat():
+            self.click()
             event.accept()
             return
         super().keyPressEvent(event)
@@ -655,9 +507,8 @@ class ClickableSettingRow(QFrame):
         super().__init__()
         self.setObjectName("SettingsCard")
         self.setCursor(Qt.PointingHandCursor)
-        self.setFocusPolicy(Qt.StrongFocus)
+        self.setFocusPolicy(Qt.NoFocus)
         self.setProperty("pressed", "false")
-        self.setAccessibleName("Settings row")
 
     def _set_pressed(self, value: bool) -> None:
         prop = "true" if value else "false"
@@ -711,7 +562,6 @@ class ToggleSwitch(QCheckBox):
         self._position = 1.0 if self.isChecked() else 0.0
         self._pressed_inside = False
         self._position_animation = QPropertyAnimation(self, b"position", self)
-        self._position_animation.setDuration(165)
         self._position_animation.setEasingCurve(QEasingCurve.OutCubic)
         self.toggled.connect(self._animate_to_state)
 
@@ -730,6 +580,7 @@ class ToggleSwitch(QCheckBox):
         if not UiFx.enabled or not self.isVisible():
             self.set_position(target)
             return
+        self._position_animation.setDuration(UiFx.duration_ms)
         self._position_animation.setStartValue(float(self._position))
         self._position_animation.setEndValue(target)
         self._position_animation.start()
@@ -738,7 +589,7 @@ class ToggleSwitch(QCheckBox):
         value = bool(value)
         changed = value != self.isChecked()
         super().setChecked(value)
-        if not changed:
+        if not changed or self.signalsBlocked():
             self._position_animation.stop()
             self.set_position(1.0 if value else 0.0)
 
@@ -771,7 +622,8 @@ class ToggleSwitch(QCheckBox):
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt override
         if self.isEnabled() and event.key() in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
-            self.nextCheckState()
+            if not event.isAutoRepeat():
+                self.nextCheckState()
             event.accept()
             return
         super().keyPressEvent(event)
@@ -825,98 +677,6 @@ class Pill(QLabel):
     def set_status(self, text: str, tone: str = "Grey") -> None:
         self.setText(text)
         self.set_tone(tone)
-
-
-class SplashWindow(QWidget):
-    def __init__(self, icon_path: Optional[str] = None) -> None:
-        # Keep splash as a single native top-level without Tool/topmost owner
-        # transitions.  Tool/topmost combinations can briefly flash helper
-        # windows behind the splash on Windows while Qt modules are prepared.
-        super().__init__(None, Qt.SplashScreen | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
-        self.setObjectName("SplashRoot")
-        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
-        self.setAttribute(Qt.WA_NativeWindow, True)
-        self.setFixedSize(460, 260)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 26, 30, 26)
-        layout.setSpacing(14)
-        brand = QHBoxLayout()
-        if icon_path:
-            icon = QLabel()
-            icon.setPixmap(QIcon(icon_path).pixmap(42, 42))
-            brand.addWidget(icon, 0, Qt.AlignLeft)
-        text = QVBoxLayout()
-        title = QLabel("FreeCleaner")
-        title.setStyleSheet("font-size: 28px; font-weight: 900; color: #FFFFFF;")
-        subtitle = QLabel(f"{APP_VERSION}")
-        subtitle.setObjectName("VersionText")
-        text.addWidget(title)
-        text.addWidget(subtitle)
-        brand.addLayout(text, 1)
-        layout.addLayout(brand)
-        line = QFrame()
-        line.setObjectName("AccentGreen")
-        line.setFixedHeight(3)
-        layout.addWidget(line)
-        self.message = QLabel("Підготовка FreeCleaner…")
-        self.message.setObjectName("Muted")
-        layout.addWidget(self.message)
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 100)
-        self.progress.setValue(12)
-        layout.addWidget(self.progress)
-        layout.addStretch(1)
-        footer = QLabel("Safe cleanup • Backups • Windows optimization")
-        footer.setObjectName("Tiny")
-        layout.addWidget(footer)
-        self._fade_target = "show"
-        self._fade_animation = QPropertyAnimation(self, b"windowOpacity", self)
-        self._fade_animation.setDuration(180)
-        self._fade_animation.setEasingCurve(QEasingCurve.OutCubic)
-        self._fade_animation.finished.connect(self._on_fade_finished)
-
-    def show_centered(self) -> None:
-        screen = QApplication.primaryScreen()
-        if screen:
-            geo = screen.availableGeometry()
-            self.move(geo.center() - self.rect().center())
-        self._fade_target = "show"
-        if UiFx.enabled:
-            self.setWindowOpacity(0.0)
-        else:
-            self.setWindowOpacity(1.0)
-        self.show()
-        self.raise_()
-        if UiFx.enabled:
-            self._fade_animation.stop()
-            self._fade_animation.setStartValue(0.0)
-            self._fade_animation.setEndValue(1.0)
-            self._fade_animation.start()
-        try:
-            QApplication.processEvents()
-        except Exception:
-            pass
-
-    def set_progress(self, value: int, message: str = "") -> None:
-        self.progress.setValue(max(0, min(100, int(value))))
-        if message:
-            self.message.setText(message)
-
-    def fade_out(self) -> None:
-        self._fade_target = "hide"
-        if not UiFx.enabled:
-            self.close()
-            return
-        self._fade_animation.stop()
-        self._fade_animation.setStartValue(float(self.windowOpacity()))
-        self._fade_animation.setEndValue(0.0)
-        self._fade_animation.start()
-
-    def _on_fade_finished(self) -> None:
-        if getattr(self, "_fade_target", "show") == "hide":
-            self.close()
-        else:
-            self.setWindowOpacity(1.0)
 
 
 class Worker(QObject):
@@ -1026,10 +786,10 @@ class TaskRow(QFrame):
         self.switch_mode = bool(switch)
         self.setObjectName("TaskRow")
         self.setMinimumHeight(60)
-        self.setVisible(True)
         self.control = ToggleSwitch() if switch else QCheckBox()
         self.control.setEnabled(enabled)
         self.control.setAccessibleName(title)
+        self.control.setAccessibleDescription(desc)
         self.control.setChecked(bool(task.default))
         self.control.stateChanged.connect(lambda _=None: self._on_control_changed())
 
@@ -1189,12 +949,9 @@ class Toast(QFrame):
         self.label.setObjectName("ToastText")
         self.label.setWordWrap(True)
         layout.addWidget(self.label, 1)
-        self._fade_target = "show"
         self.hide_timer = QTimer(self)
         self.hide_timer.setSingleShot(True)
-        self.hide_timer.timeout.connect(self.fade_out)
-        # Keep the opacity effect because Qt allows only one graphics effect.
-        # Shadow is intentionally not attached; simple flat NVIDIA-like UI is preferred.
+        self.hide_timer.timeout.connect(self.hide)
 
     def show_message(self, text: str, tone: str = "success") -> None:
         self.label.setText(text)
@@ -1208,17 +965,10 @@ class Toast(QFrame):
             y = 72
             self.move(x, y)
         self.raise_()
-        UiFx.fade_in(self, 130)
+        self.show()
         self.hide_timer.start(2800)
 
-    def fade_out(self) -> None:
-        if not self.isVisible():
-            return
-        UiFx.fade_out(self, 180)
 
-    def _on_fade_finished(self) -> None:
-        if getattr(self, "_fade_target", "show") == "hide":
-            self.setVisible(False)
 
 
 @dataclass
@@ -1230,7 +980,6 @@ class UiTaskSection:
     layout: QVBoxLayout
 
 
-_MAIN_WINDOW_REF: Optional["FreeCleanerQt"] = None
 UPDATE_PROGRESS_PREFIX = "FC_UPDATE_PROGRESS|"
 
 
@@ -1720,6 +1469,10 @@ class FreeCleanerQt(QMainWindow):
         self.toast = Toast(root)
 
         self.build_pages()
+        search_action = QAction(self)
+        search_action.setShortcut(QKeySequence(QKeySequence.Find))
+        search_action.triggered.connect(self.focus_page_search)
+        self.addAction(search_action)
         self.register_tasks()
         self.refresh_task_counts()
         self.refresh_backup_state()
@@ -1896,125 +1649,70 @@ class FreeCleanerQt(QMainWindow):
         self.top_admin_label = Pill(mode_text, "Green" if self.is_admin else "Amber")
         layout.addWidget(self.top_admin_label)
 
-        self.elevate_btn = None
-        self.about_top_btn = None
         parent.addWidget(top)
 
     def build_nav(self, parent: QHBoxLayout) -> None:
         rail = QFrame()
         rail.setObjectName("NavRail")
-        rail.setFixedWidth(78)
         nav = QVBoxLayout(rail)
-        nav.setContentsMargins(0, 8, 0, 8)
-        nav.setSpacing(2)
+        nav.setContentsMargins(8, 10, 8, 10)
+        nav.setSpacing(4)
         self.nav_buttons: List[QToolButton] = []
-        self._nav_icon_specs: List[Tuple[QToolButton, str, str, str]] = []
-        self._nav_icon_cache: Dict[str, QIcon] = {}
-        items = [
-            ("home", self.tr("nav_home")),
-            ("cleaner", self.tr("nav_cleaner")),
-            ("programs", self.tr("nav_programs")),
-            ("optimizer", self.tr("nav_optimizer")),
-            ("registry", self.tr("nav_registry")),
-            ("diagnostics", self.tr("nav_diagnostics")),
-            ("settings", self.tr("nav_settings")),
-        ]
+        items = ("home", "cleaner", "programs", "optimizer", "registry", "diagnostics", "settings")
         group = QButtonGroup(self)
-        group.setExclusive(True)
-        for idx, (icon_name, text) in enumerate(items):
-            label = text if len(text) <= 10 else text[:9] + "…"
-            btn = QToolButton()
-            btn.setObjectName("NavButton")
-            btn.setFixedSize(78, 52)
-            btn.setAutoRaise(True)
-            icon_path = find_icon_path(os.path.join("nav", f"{icon_name}.svg")) or find_icon_path(os.path.join("nav", f"{icon_name}.png"))
-            if icon_path:
-                btn.setIcon(QIcon(icon_path))
-                btn.setIconSize(QSize(22, 22))
-                btn.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
-                btn.setText(label)
-            else:
-                fallback = {"home": "⌂", "cleaner": "◫", "programs": "▦", "optimizer": "☑", "registry": "▣", "diagnostics": "◈", "settings": "⚙"}.get(icon_name, "•")
-                btn.setText(f"{fallback}\n{label}")
-                btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
-            btn.setToolTip(text)
-            btn.setAccessibleName(text)
-            btn.setCheckable(True)
-            btn.clicked.connect(lambda _=False, i=idx: self.set_page(i))
-            group.addButton(btn, idx)
-            nav.addWidget(btn, 0, Qt.AlignHCenter)
-            self.nav_buttons.append(btn)
-            self._nav_icon_specs.append((btn, icon_name, label, text))
+        for index, name in enumerate(items):
+            text = self.tr(f"nav_{name}")
+            button = QToolButton()
+            button.setObjectName("NavButton")
+            button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            button.setMinimumHeight(40)
+            button.setText(text)
+            button.setCheckable(True)
+            button.setFocusPolicy(Qt.StrongFocus)
+            button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+            button.setIconSize(QSize(18, 18))
+            icon = find_icon_path(os.path.join("nav", f"{name}.svg")) or find_icon_path(os.path.join("nav", f"{name}.png"))
+            if icon:
+                button.setIcon(QIcon(icon))
+            shortcut = QKeySequence(f"Alt+{index + 1}")
+            action = QAction(text, self)
+            action.setShortcut(shortcut)
+            action.triggered.connect(lambda _checked=False, page=index: self.set_page(page))
+            self.addAction(action)
+            button.setToolTip(f"{text} ({shortcut.toString(QKeySequence.NativeText)})")
+            button.setAccessibleName(text)
+            button.clicked.connect(lambda _checked=False, page=index: self.set_page(page))
+            group.addButton(button, index)
+            nav.addWidget(button)
+            self.nav_buttons.append(button)
         nav.addStretch(1)
         parent.addWidget(rail)
-        self.repair_nav_icons()
 
     def set_page(self, index: int) -> None:
-        if not hasattr(self, "stack"):
+        if not 0 <= index < self.stack.count() or self.stack.currentIndex() == index:
             return
-        if hasattr(self, "nav_buttons") and 0 <= index < len(self.nav_buttons):
-            self.nav_buttons[index].setChecked(True)
-        previous = self.stack.currentIndex()
-        if previous == index:
-            return
+        self.nav_buttons[index].setChecked(True)
         self.stack.setCurrentIndex(index)
         if index == Page.OPTIMIZER:
             self.defer_status_sync()
-        if index == Page.PROGRAMS and not getattr(self, "_program_scan_started", False):
-            QTimer.singleShot(150, self.start_program_scan)
-        page = self.stack.currentWidget()
-        if page is not None:
-            UiFx.soft_reveal(page, 170)
-        self.repair_nav_icons()
+        if index == Page.PROGRAMS and not self._program_scan_started:
+            QTimer.singleShot(0, self, self.start_program_scan)
 
-    def repair_nav_icons(self) -> None:
-        """Re-apply side-nav icons after minimize/restore/theme/paint changes.
-
-        Some Windows/Qt/SVG combinations can lose QToolButton icon pixmaps after
-        the window is minimized, restored, or repolished. Re-applying the icon
-        from the stored asset path is cheap and keeps the rail stable.
-        """
-        specs = getattr(self, "_nav_icon_specs", [])
-        fallback_map = {"home": "⌂", "cleaner": "◫", "programs": "▦", "optimizer": "☑", "registry": "▣", "diagnostics": "◈", "settings": "⚙"}
-        for btn, icon_name, label, text in specs:
-            try:
-                icon_path = find_icon_path(os.path.join("nav", f"{icon_name}.svg")) or find_icon_path(os.path.join("nav", f"{icon_name}.png"))
-                if icon_path:
-                    icon = QIcon(icon_path)
-                    if not icon.isNull():
-                        self._nav_icon_cache[icon_name] = icon
-                        btn.setIcon(icon)
-                        btn.setIconSize(QSize(22, 22))
-                        btn.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
-                        btn.setText(label)
-                        btn.setToolTip(text)
-                        continue
-                fallback = fallback_map.get(icon_name, "•")
-                btn.setIcon(QIcon())
-                btn.setText(f"{fallback}\n{label}")
-                btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
-                btn.setToolTip(text)
-            except Exception as exc:
-                log_qa_event("nav_icon_repair_failed", icon=icon_name, error=str(exc))
+    def focus_page_search(self) -> None:
+        field = {
+            Page.CLEANER: self.search,
+            Page.PROGRAMS: self.program_search,
+            Page.OPTIMIZER: self.optimizer_search,
+        }.get(self.stack.currentIndex())
+        if field is not None:
+            field.setFocus(Qt.ShortcutFocusReason)
+            field.selectAll()
 
     def changeEvent(self, event) -> None:  # noqa: N802 - Qt override
-        try:
-            if event.type() in (QEvent.WindowStateChange, QEvent.ApplicationStateChange):
-                QTimer.singleShot(50, self.repair_nav_icons)
-        except Exception:
-            pass
+        super().changeEvent(event)
         if event.type() == QEvent.ActivationChange and self.isActiveWindow():
             if hasattr(self, "stack") and self.stack.currentIndex() == Page.OPTIMIZER:
                 self.defer_status_sync()
-        super().changeEvent(event)
-
-    def showEvent(self, event) -> None:  # noqa: N802 - Qt override
-        try:
-            QTimer.singleShot(50, self.repair_nav_icons)
-            UiFx.fade_in(self.centralWidget(), 180)
-        except Exception:
-            pass
-        super().showEvent(event)
 
     def content_page(self, title: str, subtitle: str = "") -> Tuple[QWidget, QVBoxLayout]:
         page = QWidget()
@@ -2095,12 +1793,9 @@ class FreeCleanerQt(QMainWindow):
         h.setContentsMargins(18, 16, 18, 16)
         h.setSpacing(18)
         text = QVBoxLayout()
-        title = QLabel("FreeCleaner")
-        title.setObjectName("HeroTitle")
         subtitle = QLabel(self.tr("home_hero_subtitle"))
         subtitle.setObjectName("SectionSub")
         subtitle.setWordWrap(True)
-        text.addWidget(title)
         text.addWidget(subtitle)
         h.addLayout(text, 1)
         # Keep the hero header clean: the administrator state is represented by
@@ -2122,7 +1817,6 @@ class FreeCleanerQt(QMainWindow):
         self.home_diag_metric = self.home_tile(self.tr("home_tile_diagnostics_title"), self.tr("home_tile_diagnostics_value"), self.tr("home_tile_diagnostics_action"), lambda: self.set_page(Page.DIAGNOSTICS))
         for idx, tile in enumerate((self.home_selected_metric, self.home_optimizer_metric, self.home_backup_metric, self.home_diag_metric)):
             grid.addWidget(tile, idx // 2, idx % 2)
-            QTimer.singleShot(80 + idx * 45, tile, lambda w=tile: UiFx.fade_in(w, 160))
         parent.addLayout(grid)
 
         notice = QFrame()
@@ -2137,9 +1831,8 @@ class FreeCleanerQt(QMainWindow):
         parent.addStretch(1)
 
     def home_tile(self, title: str, value: str, action_text: str, callback: Callable[[], None]) -> QFrame:
-        tile = ClickableTile()
-        tile.setObjectName("ActionTile")
-        tile.setToolTip(action_text)
+        tile = ClickableTile(title)
+        tile.setAccessibleDescription(action_text)
         tile.clicked.connect(callback)
         layout = QVBoxLayout(tile)
         layout.setContentsMargins(16, 14, 16, 14)
@@ -2200,6 +1893,7 @@ class FreeCleanerQt(QMainWindow):
         tlay.setContentsMargins(12, 10, 12, 10)
         tlay.addWidget(QLabel(self.tr("search_modules") if self.tr("search_modules") != "search_modules" else "Пошук"))
         self.search = QLineEdit()
+        self.search.setAccessibleName(self.tr("search_modules"))
         self.search.setPlaceholderText(self.tr("search_placeholder") if self.tr("search_placeholder") != "search_placeholder" else "Фільтр модулів")
         self._cleaner_search_timer = QTimer(self)
         self._cleaner_search_timer.setSingleShot(True)
@@ -2226,6 +1920,7 @@ class FreeCleanerQt(QMainWindow):
         tl.setContentsMargins(12, 10, 12, 10)
         tl.addWidget(QLabel(self.tr("search_tweaks")))
         self.optimizer_search = QLineEdit()
+        self.optimizer_search.setAccessibleName(self.tr("search_tweaks"))
         self.optimizer_search.setPlaceholderText(self.tr("optimizer_search_placeholder"))
         self._optimizer_search_timer = QTimer(self)
         self._optimizer_search_timer.setSingleShot(True)
@@ -2349,6 +2044,7 @@ class FreeCleanerQt(QMainWindow):
         layout.addLayout(top)
 
         self.program_search = QLineEdit()
+        self.program_search.setAccessibleName(self.tr("programs_search_placeholder"))
         self.program_search.setPlaceholderText(self.tr("programs_search_placeholder"))
         self._program_search_timer = QTimer(self)
         self._program_search_timer.setSingleShot(True)
@@ -2620,6 +2316,9 @@ class FreeCleanerQt(QMainWindow):
         lang_text.addWidget(lang_desc)
         lang_row.addLayout(lang_text, 1)
         self.lang_combo = QComboBox()
+        self.lang_combo.setAccessibleName(lang_title.text())
+        self.lang_combo.setAccessibleDescription(lang_desc.text())
+        lang_title.setBuddy(self.lang_combo)
         self.lang_combo.setMinimumWidth(240)
         self.lang_options: List[Tuple[str, str]] = [("auto", f"auto — {language_display_name(self.lang_code)}")]
         for code in sorted(LANG_PACKS.keys()):
@@ -2713,9 +2412,10 @@ class FreeCleanerQt(QMainWindow):
             restart_label.setObjectName("SettingsRestart")
             text_box.addWidget(restart_label)
         layout.addLayout(text_box, 1)
-        switch = ToggleSwitch()
+        switch = ToggleSwitch(title)
+        switch.setAccessibleDescription(subtitle)
+        title_label.setBuddy(switch)
         switch.setChecked(self.setting_bool(key, default))
-        switch.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         layout.addWidget(switch, 0, Qt.AlignVCenter)
 
         def toggle_row() -> None:
@@ -2729,13 +2429,11 @@ class FreeCleanerQt(QMainWindow):
             row.setProperty("changed", "true")
             row.style().unpolish(row)
             row.style().polish(row)
-            UiFx.fade_in(row, 100)
             log_qa_event("settings_bool_changed", key=key, value=bool(switch.isChecked()))
 
         row.clicked.connect(toggle_row)
         switch.stateChanged.connect(apply_state)
         parent.addWidget(row)
-        UiFx.fade_in(row, 130)
         return switch
 
     def settings_combo_card(
@@ -2765,7 +2463,10 @@ class FreeCleanerQt(QMainWindow):
         text_box.addWidget(subtitle_label)
         layout.addLayout(text_box, 1)
         combo = QComboBox()
-        combo.setMinimumWidth(220)
+        combo.setAccessibleName(title)
+        combo.setAccessibleDescription(subtitle)
+        title_label.setBuddy(combo)
+        combo.setMinimumWidth(180)
         current_value = self.setting_int(key, default, minimum=min(v for v, _ in options), maximum=max(v for v, _ in options))
         selected_index = 0
         for idx, (value, label) in enumerate(options):
@@ -2782,13 +2483,11 @@ class FreeCleanerQt(QMainWindow):
             row.setProperty("changed", "true")
             row.style().unpolish(row)
             row.style().polish(row)
-            UiFx.fade_in(row, 100)
             log_qa_event("settings_int_changed", key=key, value=value)
 
         combo.currentIndexChanged.connect(changed)
         layout.addWidget(combo, 0, Qt.AlignVCenter)
         parent.addWidget(row)
-        UiFx.fade_in(row, 130)
         return combo
 
     def settings_section_header(self, title: str, subtitle: str = "") -> QFrame:
@@ -2869,7 +2568,6 @@ class FreeCleanerQt(QMainWindow):
         self.progress.setValue(0)
         self._progress_target_value = 0
         self._progress_animation = QVariantAnimation(self)
-        self._progress_animation.setDuration(220)
         self._progress_animation.setEasingCurve(QEasingCurve.OutCubic)
         self._progress_animation.valueChanged.connect(lambda value: self.progress.setValue(int(value)))
         layout.addWidget(self.result_label)
@@ -3689,6 +3387,7 @@ class FreeCleanerQt(QMainWindow):
             self.progress.setValue(target)
             return
         animation.stop()
+        animation.setDuration(UiFx.duration_ms)
         animation.setStartValue(int(self.progress.value()))
         animation.setEndValue(target)
         animation.start()
@@ -3946,7 +3645,7 @@ class FreeCleanerQt(QMainWindow):
         self._estimate_token += 1
         self.set_progress_value(0, animated=False)
         self.set_busy(True)
-        self.thread = QThread()
+        self.thread = QThread(self)
         self.worker = Worker(fn)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
@@ -3956,16 +3655,17 @@ class FreeCleanerQt(QMainWindow):
         self.worker.finished.connect(self.thread.quit)
         self.worker.failed.connect(self.thread.quit)
         self.thread.finished.connect(self.worker.deleteLater)
-        self.thread.finished.connect(self.thread.deleteLater)
         self.thread.finished.connect(self.on_main_worker_thread_finished, Qt.QueuedConnection)
         self.thread.start()
 
     def on_main_worker_thread_finished(self) -> None:
-        # This slot belongs to the QMainWindow, so Qt queues it to the GUI thread.
-        # Avoid Python lambdas connected to QThread.finished because PySide can run
-        # them on the wrong side in edge cases.
-        self.thread = None
+        thread = self.thread
+        if thread is not None:
+            # The finished signal precedes deferred worker deletion and thread-local cleanup.
+            thread.wait()
+            thread.deleteLater()
         self.worker = None
+        self.thread = None
         self.set_busy(False)
 
     def on_worker_progress(self, percent: int, text: str) -> None:
@@ -4805,128 +4505,32 @@ class FreeCleanerQt(QMainWindow):
         self.run_background_worker(job, operation="diagnostic_onedrive")
 
 
-def configure_high_dpi() -> None:
-    # Warning-free Qt 6 startup: use QT_SCALE_FACTOR_ROUNDING_POLICY from the
-    # launcher/bootstrap instead of calling the Qt API at runtime.  Some Windows
-    # builds print a warning even when the call is guarded, so this is a no-op.
-    return
-
-
-def _prepare_qapplication(app: QApplication, apply_stylesheet: bool = True) -> Optional[str]:
+def launch_existing_app(app: QApplication) -> int:
     app.setApplicationName("FreeCleaner")
     app.setApplicationDisplayName("FreeCleaner")
     app.setOrganizationName("FreeCleaner")
-    if apply_stylesheet:
-        app.setStyleSheet(APP_QSS)
     app.setQuitOnLastWindowClosed(True)
+    app.setStyleSheet(APP_QSS)
     icon = find_icon_path("app.ico") or find_icon_path("app.png")
     if icon:
         app.setWindowIcon(QIcon(icon))
-    return icon
 
-
-def launch_existing_app(app: QApplication, splash: Optional[QWidget] = None) -> int:
-    global _MAIN_WINDOW_REF
-    if IS_WINDOWS:
-        try:
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("FreeCleaner.Qt")
-        except Exception:
-            pass
-    # Do not apply the global QSS while the splash is visible.  Re-polishing the
-    # already shown splash during full Qt UI import can create a short native
-    # background-window flash on Windows.  Apply QSS after the splash closes and
-    # before the main window becomes visible.
-    icon = _prepare_qapplication(app, apply_stylesheet=False)
-    owned_splash = splash is None
-    if splash is None:
-        splash = SplashWindow(icon)
-        splash.show_centered()
-    if hasattr(splash, "set_progress"):
-        splash.set_progress(72, "Завантаження Qt інтерфейсу…")  # type: ignore[attr-defined]
     window = FreeCleanerQt()
-    _MAIN_WINDOW_REF = window
-    try:
-        app._freecleaner_main_window = window  # keep PySide wrapper alive
-    except Exception:
-        pass
-    if hasattr(splash, "set_progress"):
-        splash.set_progress(100, "Запуск інтерфейсу…")  # type: ignore[attr-defined]
-    native_splash = bool(getattr(splash, "_fc_native_splash", False)) if splash is not None else False
-
-    def show_main_window() -> None:
-        # Native bootstrap splash stays visible while the Qt stylesheet is
-        # applied and the main window is mapped.  Closing it first creates the
-        # exact black/background gap and helper-window blink reported during
-        # "Preparing Qt modules".  Qt fallback splash keeps the previous close
-        # first behavior.
-        if native_splash:
-            try:
-                app.setStyleSheet(APP_QSS)
-            except Exception:
-                pass
-            # Quiet handoff: map and polish the Qt main window while it is fully
-            # transparent, then close the Win32 splash and reveal the already
-            # painted window.  Showing the main window at normal opacity before
-            # the first paint produced the gray native frame behind the splash.
-            try:
-                window.setWindowOpacity(0.0)
-            except Exception:
-                pass
-            window.show()
-            try:
-                QApplication.processEvents()
-                window.repaint()
-                QApplication.processEvents()
-            except Exception:
-                pass
-            if splash is not None:
-                try:
-                    splash.close()
-                except Exception:
-                    pass
-            try:
-                window.setWindowOpacity(1.0)
-            except Exception:
-                pass
-            window.raise_()
-            window.activateWindow()
-        else:
-            if splash is not None:
-                try:
-                    splash.close()
-                except Exception:
-                    pass
-            try:
-                app.setStyleSheet(APP_QSS)
-            except Exception:
-                pass
-            window.show()
-            window.raise_()
-            window.activateWindow()
-        log_startup("main window shown")
-
-    if splash is not None:
-        if hasattr(splash, "fade_out"):
-            splash.fade_out()  # type: ignore[attr-defined]
-            # Keep the native splash visible through this short handoff delay.
-            # For Qt fallback splash, fade_out closes it just like previous builds.
-            QTimer.singleShot(120 if native_splash else (360 if owned_splash else 320), show_main_window)
-        else:
-            if not native_splash:
-                splash.close()
-            QTimer.singleShot(0, show_main_window)
-    else:
-        QTimer.singleShot(0, show_main_window)
+    window.ensurePolished()
+    screen = app.screenAt(QCursor.pos()) or app.primaryScreen()
+    if screen:
+        area = screen.availableGeometry()
+        window.resize(window.size().boundedTo(area.size() - QSize(32, 56)))
+        window.move(area.center() - window.rect().center())
+    window.show()
+    log_startup("Main window shown")
     return app.exec()
 
 
 def main() -> int:
-    configure_high_dpi()
-    # High-DPI rounding is controlled by environment variables set before Qt.
-    # A direct Qt setter here is too late on some Windows/PySide6 builds and
-    # creates the startup warning the user sees in logs.
-    app = QApplication(sys.argv)
-    return launch_existing_app(app)
+    from .qt_bootstrap import main as start_qt
+
+    return start_qt()
 
 
 if __name__ == "__main__":

@@ -23,7 +23,7 @@ if _WAS_ELEVATED_RELAUNCH:
 def _hidden_creationflags() -> int:
     if os.name != "nt":
         return 0
-    return int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)) | int(getattr(subprocess, "DETACHED_PROCESS", 0x00000008))
+    return int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
 
 
 def _detach_from_console() -> None:
