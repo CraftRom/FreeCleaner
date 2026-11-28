@@ -1844,10 +1844,8 @@ class CleanerTask:
     danger: str = "safe"
     fmt: Optional[Dict[str, str]] = None
     paths: Optional[List[str]] = None
-    instant_action: bool = False
     registry_keys: Optional[List[str]] = None
     registry_values: Optional[List[RegistryValueSpec]] = None
-    reboot_required: bool = False
     # UI hint: cleanup actions should stay checkboxes, optimizer tweaks should be switches.
     control: str = "auto"
     temp_age_days: int = 0
@@ -2702,7 +2700,11 @@ class WindowsOps:
         try:
             flags = WindowsOps._registry_access_flags(winreg.KEY_READ, spec.key_path)  # type: ignore[union-attr]
             with winreg.OpenKey(hive, subkey, 0, flags) as key:  # type: ignore[union-attr]
-                value, _actual_type = winreg.QueryValueEx(key, spec.name)  # type: ignore[union-attr]
+                value, actual_type = winreg.QueryValueEx(key, spec.name)  # type: ignore[union-attr]
+            expected_type = getattr(winreg, spec.reg_type.upper(), None)
+            if actual_type != expected_type:
+                result.update(current=value, status="type_mismatch")
+                return result
             current_norm = WindowsOps._normalize_registry_value(value, spec.reg_type)
             desired_norm = WindowsOps._normalize_registry_value(spec.desired, spec.reg_type)
             result.update({
@@ -2715,8 +2717,8 @@ class WindowsOps:
             result["status"] = "missing"
         except PermissionError:
             result["status"] = "access_denied"
-        except OSError:
-            result["status"] = "missing"
+        except OSError as exc:
+            result.update(status="error", error=str(exc))
         except Exception as exc:
             result["status"] = "error"
             result["error"] = str(exc)
@@ -2740,6 +2742,7 @@ class WindowsOps:
         results: List[bool] = []
         for spec in specs or []:
             if spec.requires_admin and not WindowsOps.is_admin():
+                results.append(False)
                 continue
             results.append(WindowsOps.reg_add(spec.key_path, spec.name, spec.desired, spec.reg_type))
         return results
@@ -3506,18 +3509,11 @@ class WindowsOps:
         return result
 
     @staticmethod
-    def _registry_bool_state(key_path: str, value_name: str, enabled_value: Any = 1, disabled_value: Any = 0) -> str:
-        value = WindowsOps._query_registry_value(key_path, value_name)
-        if value is None:
+    def _registry_bool_state(key_path: str, name: str) -> str:
+        status = WindowsOps.registry_value_status(RegistryValueSpec(key_path, name, 1))
+        if status["status"] not in {"ok", "different"}:
             return "unknown"
-        normalized = WindowsOps._normalize_registry_value(value, "REG_DWORD")
-        enabled_norm = WindowsOps._normalize_registry_value(enabled_value, "REG_DWORD")
-        disabled_norm = WindowsOps._normalize_registry_value(disabled_value, "REG_DWORD")
-        if normalized == enabled_norm:
-            return "enabled"
-        if normalized == disabled_norm:
-            return "disabled"
-        return "custom"
+        return {0: "disabled", 1: "enabled"}.get(status["current"], "unknown")
 
     @staticmethod
     def read_gpu_preferences(limit: int = 80) -> List[Dict[str, str]]:
@@ -3568,9 +3564,10 @@ class WindowsOps:
             "active_power_scheme": "unknown",
             "game_mode": "unknown",
             "game_dvr": "unknown",
-            "hags": "unsupported",
-            "power_throttling": "unknown",
-            "dynamic_tick": "unknown",
+            "hags_preference": "unknown",
+            "power_throttling_policy": "unknown",
+            "dynamic_tick_boot_override": "unknown",
+            "mouse_acceleration": "unknown",
             "gpu_preferences": [],
             "gpu_preference_summary": {"relevant": [], "high": 0, "power_saving": 0, "system_default": 0, "total_relevant": 0},
             "notes": [],
@@ -3588,69 +3585,49 @@ class WindowsOps:
         if active_scheme:
             report["active_power_scheme"] = active_scheme
 
-        # Game Mode is controlled per user by GameBar keys.  Missing keys mean
-        # Windows will use defaults, so we avoid claiming a hard enabled state.
-        mode_values = [
-            WindowsOps._registry_bool_state(r"HKCU\Software\Microsoft\GameBar", "AllowAutoGameMode", 1, 0),
-            WindowsOps._registry_bool_state(r"HKCU\Software\Microsoft\GameBar", "AutoGameModeEnabled", 1, 0),
-        ]
-        if "disabled" in mode_values:
-            report["game_mode"] = "disabled"
-        elif all(value == "enabled" for value in mode_values):
-            report["game_mode"] = "enabled"
-        else:
-            report["game_mode"] = "unknown"
+        game_mode = WindowsOps.game_mode_state()
+        if game_mode is not None:
+            report["game_mode"] = "enabled" if game_mode else "disabled"
 
-        # Windows capture/background recording can conflict with OBS recording.
-        capture_values = [
-            WindowsOps._registry_bool_state(r"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 1, 0),
-            WindowsOps._registry_bool_state(r"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR", "HistoricalCaptureEnabled", 1, 0),
-            WindowsOps._registry_bool_state(r"HKCU\System\GameConfigStore", "GameDVR_Enabled", 1, 0),
-        ]
-        policy_state = WindowsOps._registry_bool_state(r"HKLM\SOFTWARE\Policies\Microsoft\Windows\GameDVR", "AllowGameDVR", 1, 0)
-        if policy_state == "disabled" or all(value == "disabled" for value in capture_values if value != "unknown"):
-            report["game_dvr"] = "disabled"
-        elif "enabled" in capture_values or policy_state == "enabled":
-            report["game_dvr"] = "enabled"
-            notes.append("gaming_report_note_capture_enabled")
-        else:
-            report["game_dvr"] = "unknown"
+        mouse = WindowsOps.mouse_acceleration_state()
+        if mouse is not None:
+            report["mouse_acceleration"] = "enabled" if mouse else "disabled"
+
+        capture_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR"
+        policy = WindowsOps._registry_bool_state(r"HKLM\SOFTWARE\Policies\Microsoft\Windows\GameDVR", "AllowGameDVR")
+        recording = WindowsOps._registry_bool_state(capture_key, "HistoricalCaptureEnabled")
+        report["capture_policy"] = {"enabled": "allowed", "disabled": "blocked"}.get(policy, "unknown")
+        report["background_capture_preference"] = recording
+        if policy == "disabled":
+            report["game_dvr"] = "policy_disabled"
+        elif recording in {"enabled", "disabled"}:
+            report["game_dvr"] = recording
+            if recording == "enabled":
+                notes.append("gaming_report_note_capture_enabled")
 
         if WindowsOps.supports_hags():
             hags_value = WindowsOps._query_registry_value(r"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode")
-            normalized = WindowsOps._normalize_registry_value(hags_value, "REG_DWORD") if hags_value is not None else None
-            if normalized == 2:
-                report["hags"] = "enabled"
-            elif normalized == 1:
-                report["hags"] = "disabled"
-            elif normalized is None:
-                report["hags"] = "unknown"
-            else:
-                report["hags"] = "custom"
+            if type(hags_value) is int:
+                report["hags_preference"] = {1: "requested_off", 2: "requested_on"}.get(hags_value, "unknown")
         else:
+            report["hags_preference"] = "os_unsupported"
             notes.append("gaming_report_note_hags_unsupported")
 
         power_value = WindowsOps._query_registry_value(r"HKLM\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling", "PowerThrottlingOff")
-        normalized_power = WindowsOps._normalize_registry_value(power_value, "REG_DWORD") if power_value is not None else None
-        if normalized_power == 1:
-            report["power_throttling"] = "disabled"
-        elif normalized_power == 0:
-            report["power_throttling"] = "enabled"
-        else:
-            report["power_throttling"] = "unknown"
+        if type(power_value) is int:
+            report["power_throttling_policy"] = {0: "enabled", 1: "disabled"}.get(power_value, "unknown")
 
-        rc, output = WindowsOps.bcdedit_current_output(timeout=30)
-        lowered = (output or "").casefold()
-        if rc == 0 and "disabledynamictick" in lowered:
-            if re.search(r"disabledynamictick\s+yes", lowered):
-                report["dynamic_tick"] = "disabled"
-                notes.append("gaming_report_note_dynamic_tick_custom")
-            elif re.search(r"disabledynamictick\s+no", lowered):
-                report["dynamic_tick"] = "enabled"
-            else:
-                report["dynamic_tick"] = "custom"
-        elif rc == 0:
-            report["dynamic_tick"] = "default"
+        if WindowsOps.is_admin():
+            rc, output = WindowsOps.run_command_capture(
+                ["bcdedit.exe", "/enum", "{current}"], timeout=5, log_failure=False,
+            )
+            if rc == 0 and output.strip():
+                match = re.search(r"^\s*disabledynamictick\s+(\S+)", output, re.IGNORECASE | re.MULTILINE)
+                if match:
+                    report["dynamic_tick_boot_override"] = match.group(1)
+                    notes.append("gaming_report_note_dynamic_tick_custom")
+                else:
+                    report["dynamic_tick_boot_override"] = "not_set"
 
         if is_32bit_process_on_64bit_windows():
             notes.append("gaming_report_note_wow64")
@@ -3868,10 +3845,6 @@ class WindowsOps:
         return is_windows_at_least(10, 0, 19041)
 
     @staticmethod
-    def supports_power_throttling() -> bool:
-        return is_windows_at_least(10, 0, 16299)
-
-    @staticmethod
     def supports_ultimate_performance() -> bool:
         return is_windows_at_least(10, 0, 17134)
 
@@ -3879,111 +3852,49 @@ class WindowsOps:
     def supports_windows_10_or_11() -> bool:
         return is_windows_at_least(10, 0, 10240)
 
-    @staticmethod
-    def supports_windows_11_features() -> bool:
-        return is_windows_at_least(10, 0, 22000)
+    GAME_MODE_PREFERENCE = RegistryValueSpec(
+        r"HKCU\Software\Microsoft\GameBar", "AutoGameModeEnabled", 1,
+    )
 
     @staticmethod
-    def supports_dynamic_tick_toggle() -> bool:
-        # FreeCleaner targets Windows 10/11.  BCDEdit supports the flag on older
-        # systems too, but keeping the gate to the supported OS family avoids
-        # offering low-level boot tweaks on unsupported setups.
-        return WindowsOps.supports_windows_10_or_11()
+    def game_mode_state() -> Optional[bool]:
+        state = WindowsOps.registry_value_status(WindowsOps.GAME_MODE_PREFERENCE)
+        value = state.get("current")
+        if state.get("status") in {"ok", "different"} and type(value) is int and value in (0, 1):
+            return bool(value)
+        return None
 
     @staticmethod
-    def bcdedit_current_output(*, timeout: int = 45) -> Tuple[int, str]:
-        """Return BCDEdit output for the current/default boot entry.
-
-        Some Windows 11/localized builds reject `/enum {current}` with
-        "specified entry type is invalid" even though plain `/enum` works.  For
-        status detection this is optional, so failures are fully captured in
-        system.log but do not pollute errors.log.
-        """
-        attempts = (
-            ["bcdedit.exe", "/enum", "{current}"],
-            ["bcdedit.exe", "/enum"],
-            ["bcdedit.exe", "/enum", "all"],
-        )
-        last_rc, last_output = 1, ""
-        for index, args in enumerate(attempts, 1):
-            rc, output = WindowsOps.run_command_capture(
-                args,
-                timeout=timeout,
-                log_failure=False,
-                context={"feature": "bcdedit_status", "attempt": index, "optional": True},
-            )
-            last_rc, last_output = rc, output
-            if rc == 0 and output:
-                log_action({"bcdedit_status_probe_ok": {"attempt": index, "args": args}})
-                return rc, output
-            log_action({"bcdedit_status_probe_failed": {"attempt": index, "args": args, "rc": rc}})
-        return last_rc, last_output
-
-    @staticmethod
-    def dynamic_tick_disabled_status() -> Optional[bool]:
-        if not IS_WINDOWS or not WindowsOps.supports_dynamic_tick_toggle():
+    def _mouse_system_parameters() -> Optional[Callable[..., Any]]:
+        if not IS_WINDOWS:
             return None
-        rc, output = WindowsOps.bcdedit_current_output(timeout=45)
-        if rc != 0 or not output:
+        try:
+            api = ctypes.WinDLL("user32", use_last_error=True).SystemParametersInfoW
+            api.argtypes = (ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint)
+            api.restype = ctypes.wintypes.BOOL
+            return api
+        except (OSError, AttributeError):
             return None
-        low = output.casefold()
-        if "disabledynamictick" not in low:
-            return False
-        return any(marker in low for marker in (
-            "disabledynamictick yes",
-            "disabledynamictick    yes",
-            "disabledynamictick true",
-            "disabledynamictick так",
-        ))
 
     @staticmethod
-    def set_dynamic_tick_disabled(disabled: bool) -> bool:
-        """Toggle the dynamic tick boot option for latency experiments.
-
-        This is intentionally an advanced manual action.  Microsoft documents
-        disabledynamictick as a BCDEdit boot option and notes that it is mainly
-        intended for debugging, so it is not part of the default gaming profile.
-        """
-        if not IS_WINDOWS or not WindowsOps.supports_dynamic_tick_toggle():
-            return False
-        current = WindowsOps.dynamic_tick_disabled_status()
-        if current is not None and bool(current) == bool(disabled):
-            log_action({"dynamic_tick_set_skipped_already_desired": {"disabled": bool(disabled)}})
-            log_system_response(
-                "bcdedit.dynamic_tick_noop",
-                command=["bcdedit.exe", "/set", "disabledynamictick", "yes" if disabled else "no"],
-                returncode="already_applied",
-                stdout={"current": current, "desired": bool(disabled)},
-                context={"feature": "dynamic_tick_set", "noop": True},
-            )
-            return True
-        value = "yes" if disabled else "no"
-        return WindowsOps.run_command_args(["bcdedit.exe", "/set", "disabledynamictick", value], timeout=90, noisy=False, context={"feature": "dynamic_tick_set", "disabled": bool(disabled)})
+    def mouse_acceleration_state() -> Optional[bool]:
+        api = WindowsOps._mouse_system_parameters()
+        values = (ctypes.c_int * 3)()
+        if api is None or not api(0x0003, 0, values, 0):  # SPI_GETMOUSE
+            return None
+        return bool(values[2]) if values[2] in (0, 1, 2) else None
 
     @staticmethod
-    def restore_dynamic_tick_default() -> bool:
-        """Remove the custom dynamic tick boot option and return to Windows default."""
-        if not IS_WINDOWS or not WindowsOps.supports_dynamic_tick_toggle():
+    def set_mouse_acceleration(enabled: bool) -> bool:
+        api = WindowsOps._mouse_system_parameters()
+        values = (ctypes.c_int * 3)()
+        if api is None or not api(0x0003, 0, values, 0) or values[2] not in (0, 1, 2):
             return False
-        rc, output = WindowsOps.run_command_capture(["bcdedit.exe", "/deletevalue", "disabledynamictick"], timeout=90, log_failure=False, context={"feature": "dynamic_tick_restore", "optional_absent_ok": True})
-        if rc == 0:
+        if bool(values[2]) == enabled:
             return True
-        lowered = (output or "").casefold()
-        # When the value is not present, deleting it fails, but the system is
-        # already on the default timer policy.  Do not mask access-denied or BCD
-        # corruption errors as success.
-        absent_markers = (
-            "element not found",
-            "could not find",
-            "cannot find",
-            "не найден",
-            "не знайден",
-        )
-        absent = any(marker in lowered for marker in absent_markers)
-        if not absent:
-            log_error(f"dynamic tick restore failed rc={rc}: {str(output)[:1000]}")
-        return absent
-
+        values[2] = int(enabled)
+        # SPI_SETMOUSE, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE.
+        return bool(api(0x0004, 0, values, 0x03)) and WindowsOps.mouse_acceleration_state() is enabled
 
     BALANCED_POWER_SCHEME = "381b4222-f694-41f0-9685-ff5bb260df2e"
     HIGH_PERFORMANCE_POWER_SCHEME = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
@@ -4018,13 +3929,19 @@ class WindowsOps:
         return WindowsOps.activate_power_scheme(WindowsOps.BALANCED_POWER_SCHEME)
 
     @staticmethod
-    def try_enable_ultimate_performance() -> bool:
+    def available_power_scheme_guids() -> Optional[Set[str]]:
         if not IS_WINDOWS:
-            return False
-        rc, output = WindowsOps.run_command_capture(["powercfg.exe", "/list"], timeout=15)
+            return None
+        rc, output = WindowsOps.run_command_capture(["powercfg.exe", "/list"], timeout=10, log_failure=False)
         if rc != 0:
+            return None
+        return {guid.lower() for guid in WindowsOps.POWER_SCHEME_GUID_RE.findall(output)} or None
+
+    @staticmethod
+    def try_enable_ultimate_performance() -> bool:
+        schemes = WindowsOps.available_power_scheme_guids()
+        if schemes is None:
             return False
-        schemes = {guid.lower() for guid in WindowsOps.POWER_SCHEME_GUID_RE.findall(output)}
         original = WindowsOps.ULTIMATE_POWER_SCHEME
         managed = WindowsOps.FREECLEANER_ULTIMATE_POWER_SCHEME
         if original in schemes:
@@ -4034,42 +3951,6 @@ class WindowsOps:
         ):
             return False
         return WindowsOps.activate_power_scheme(managed)
-
-    @staticmethod
-    def purge_standby_memory() -> bool:
-        """Purge low-priority standby RAM cache through the Windows memory manager.
-
-        This does not terminate processes and does not modify RAM timings.  It is
-        meant as a one-shot action before launching a heavy game, not as a looped
-        background cleaner.
-        """
-        if not IS_WINDOWS:
-            return False
-        try:
-            ntdll = ctypes.WinDLL("ntdll")
-            nt_set_system_information = ntdll.NtSetSystemInformation
-            nt_set_system_information.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
-            nt_set_system_information.restype = ctypes.c_long
-
-            SystemMemoryListInformation = 80
-            MemoryPurgeLowPriorityStandbyList = 5
-            MemoryPurgeStandbyList = 4
-
-            # Prefer the less aggressive low-priority standby purge.  Fall back
-            # to the broader standby list only on older systems where mode 5 is
-            # unavailable.
-            for mode in (MemoryPurgeLowPriorityStandbyList, MemoryPurgeStandbyList):
-                command = ctypes.c_int(mode)
-                status = int(nt_set_system_information(
-                    SystemMemoryListInformation,
-                    ctypes.byref(command),
-                    ctypes.sizeof(command),
-                ))
-                if status >= 0:
-                    return True
-        except Exception:
-            pass
-        return False
 
     @staticmethod
     def clear_recycle_bin() -> bool:

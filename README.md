@@ -89,7 +89,7 @@ The main goal of the project is not to become a bloated "all-in-one miracle opti
 - user-controlled
 - practical for everyday use
 
-The gaming optimizer is intentionally conservative. It can adjust Windows-level policies such as Game Mode, High Performance and Ultimate Performance power plans, Hardware-Accelerated GPU Scheduling registry flags, MMCSS gaming scheduling, Power Throttling policy, standby RAM cache cleanup, shader cache cleanup, and an optional dynamic-tick latency test. It does not overclock hardware, change voltages, disable thermal protection, edit fan curves, patch the kernel, or call vendor-specific GPU tuning APIs.
+The gaming optimizer controls the current user's Game Mode preference, pointer acceleration, and Windows power plans. It includes direct access to the Windows pages for Game Mode, Captures, and Graphics.
 
 ---
 
@@ -98,7 +98,7 @@ The gaming optimizer is intentionally conservative. It can adjust Windows-level 
 - Clean temporary and non-essential files
 - Expanded Windows, browser, app, launcher, shader cache, Windows log, ProgramData/SystemTemp and packaged-app temp cleanup
 - Safer cleanup traversal that skips symlinks/junctions instead of following them
-- Safe gaming optimizer actions for Windows Game Mode, Windows power plans, GPU scheduling settings, MMCSS, Power Throttling, dynamic-tick testing, standby RAM cleanup, streaming diagnostics, OneDrive background-impact checks and a read-only gaming compatibility report
+- Windows gaming preferences, power plans, and read-only gaming, streaming and OneDrive diagnostics
 - Conservative registry leftovers cleanup for clearly broken Open With/Application, App Paths and startup entries, with registry backup before deletion
 - UI filtering that hides empty sections and keeps large task lists easier to scan
 - Full Qt / PySide6 interface with Home, Cleaner, Optimizer, Registry Safety, Diagnostics and Settings areas
@@ -173,11 +173,20 @@ The diagnostics do not rewrite OBS profiles automatically. That is intentional: 
 FreeCleaner does not assume that Windows secretly throttles older CPUs on purpose. The practical, user-controllable performance limiters are regular Windows policies and security features:
 
 - **Power plans**: FreeCleaner can activate High Performance or Ultimate Performance and verify the result by GUID. Turning either switch off selects Balanced. Power-plan settings are left intact, including settings changed by older FreeCleaner builds. When Ultimate Performance needs to be created, FreeCleaner uses one dedicated scheme GUID and reuses it on subsequent runs.
-- **Power Throttling / Efficiency behavior**: the advanced optimizer can disable the system-wide PowerThrottling registry policy, but this requires testing and a reboot.
-- **MMCSS Games profile**: the app uses the documented lowest useful `SystemResponsiveness` value instead of the old `0` tweak, because Windows clamps invalid values.
-- **HAGS**: Hardware-Accelerated GPU Scheduling is optional. Some systems benefit, others get stutter, so both enable and disable actions are available and protected from running together.
-- **Dynamic tick**: the advanced `disabledynamictick=yes` task is only a latency experiment for problematic frametime jitter. Microsoft documents this BCDEdit option mainly as a debugging switch, so it is not selected by default and a restore-default action is included.
-- **VBS / Memory integrity**: FreeCleaner only opens the official Windows Security page. It does not disable this automatically because it is a security trade-off, not a harmless cleanup tweak.
+### Optimizer audit
+
+| Setting | Behavior |
+| --- | --- |
+| Power plans | Active state comes from the active scheme GUID, independent of display names and locale. Disabled or unavailable plans are distinguished from an unreadable state. Changing a plan verifies the active GUID before reporting success. |
+| Game Mode | Reads and changes the documented per-user setting, then reads it back. A missing, unreadable or wrongly typed value is reported as unknown. |
+| Pointer acceleration | Reads the active Windows setting through SystemParametersInfo. Changes preserve the two thresholds and use standard acceleration when enabled. |
+| Captures and HAGS | Managed in Windows Settings. The diagnostic report shows saved preferences and policy. Windows Settings exposes the HAGS control on supported hardware and drivers. |
+| Network throttling, system-wide Power Throttling and MMCSS presets | Removed from the optimizer. The app has no general performance result to verify for these broad presets. Microsoft documents that MMCSS ignores GPU Priority and SFIO Priority and clamps task priority for the High category. |
+| Dynamic tick and standby cache purge | Removed from the optimizer. The former is a Windows boot debugging option. Purging the cache through an internal NT call provides no reusable on/off state or verified performance benefit. |
+
+Older registry backups can still be opened from Registry. The diagnostic report labels legacy configuration separately from active settings.
+
+References: [Windows 11 settings](https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-windows-11), [SystemParametersInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfow), [HAGS](https://devblogs.microsoft.com/directx/hardware-accelerated-gpu-scheduling/), [MMCSS](https://learn.microsoft.com/en-us/windows/win32/procthread/multimedia-class-scheduler-service), [BCDEdit /set](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/bcdedit--set).
 
 
 ## Project Structure
@@ -518,7 +527,7 @@ Recent stability improvements focus on doing less duplicate work while keeping c
 - directory task paths are normalized and cached so analysis and cleanup do not repeatedly resolve the same targets;
 - scan and clean operations use one adaptive worker pool per run phase instead of repeatedly creating short-lived pools;
 - OneDrive disable actions run before cache cleanup when selected, which reduces locked files without deleting synced user data;
-- mutually exclusive optimizer actions are resolved before execution, including HAGS on/off, dynamic tick custom/default and competing power-plan profiles;
+- mutually exclusive optimizer actions are resolved before execution, including competing power plans;
 - the OneDrive cleanup category is included in analysis summaries so estimates no longer fall into an untranslated/mixed category.
 
 The cleaner still preserves target root folders, skips symlinks/junctions/reparse points, and avoids deleting user documents or OneDrive sync folders.

@@ -114,3 +114,54 @@ def test_home_tiles_open_their_named_pages_in_compact_window(qtbot, monkeypatch)
     assert window.run_btn.isVisible()
     assert window.temp_rules_btn.isVisible()
     window.close()
+
+
+def test_optimizer_keeps_confirmed_state_and_removes_stale_checks(qtbot, monkeypatch):
+    from freecleaner.qt_app import FreeCleanerQt, WindowsOps
+
+    monkeypatch.setattr(FreeCleanerQt, "load_config", lambda _self: {"language": "en"})
+    monkeypatch.setattr(FreeCleanerQt, "refresh_backup_state", lambda _self: None)
+    monkeypatch.setattr(WindowsOps, "supports_windows_10_or_11", lambda: True)
+    monkeypatch.setattr(WindowsOps, "is_admin", lambda: False)
+    window = FreeCleanerQt()
+    qtbot.addWidget(window)
+    token = window._status_sync_token
+    key = "high_perf_plan"
+    row = window.rows[key]
+
+    window.on_status_sync_ready(token, {"states": {key: True}, "unavailable": set()})
+    assert row.control.isChecked()
+    assert row.status_label.text() == "On"
+    window.clear_selection()
+    assert row.control.isChecked()
+    assert row.status_label.text() == "On"
+
+    window.on_status_sync_ready(token, {"states": {key: None}, "unavailable": set()})
+    assert not row.control.isChecked()
+    assert row.status_label.text() == "Unknown"
+
+    window.on_status_sync_ready(token, {"states": {key: False}, "unavailable": {key}})
+    assert not row.control.isEnabled()
+    assert row.status_label.text() == "Unavailable"
+    window.close()
+
+
+def test_game_mode_success_requires_readback(qtbot, monkeypatch):
+    from freecleaner.qt_app import FreeCleanerQt, WindowsOps
+
+    monkeypatch.setattr(FreeCleanerQt, "load_config", lambda _self: {"language": "en"})
+    monkeypatch.setattr(FreeCleanerQt, "refresh_backup_state", lambda _self: None)
+    monkeypatch.setattr(FreeCleanerQt, "defer_status_sync", lambda *_: None)
+    monkeypatch.setattr(WindowsOps, "supports_windows_10_or_11", lambda: True)
+    monkeypatch.setattr(WindowsOps, "game_mode_state", lambda: False)
+    monkeypatch.setattr(WindowsOps, "backup_registry_keys", lambda _: "backup")
+    monkeypatch.setattr(WindowsOps, "apply_registry_values", lambda _: [True])
+
+    def run(_self, _key, fn):
+        assert fn(lambda *_: None) == {"ok": False, "verified": False}
+
+    monkeypatch.setattr(FreeCleanerQt, "run_toggle_worker", run)
+    window = FreeCleanerQt()
+    qtbot.addWidget(window)
+    window.start_toggle_task("enable_game_mode", True)
+    window.close()
