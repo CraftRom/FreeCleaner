@@ -3,6 +3,22 @@
 Current package: 1.2.0.0-build-60 — Audit fixes: optimizes Programs scanning, reduces risky leftover detection, adds scan budgets, and blocks unsafe AppData deletion paths more aggressively.
 
 
+## Current source and Windows 11 compatibility
+
+- Analyze estimates the logical size of files in the selected cache folders. Clean asks for confirmation, then makes one deletion pass. The result shows deleted file size, skipped items and errors. Stop cancels the remaining work after the active Windows command returns.
+- The temporary-file targets are `%LOCALAPPDATA%\Temp` and `%WINDIR%\Temp`. The latter is opt-in and needs elevation. Busy files and directory links are skipped during cleanup.
+- The Installed programs view reads Windows uninstall records and shows the size reported by each installer when available. It can open installation folders.
+- Windows manages Prefetch, update downloads and rollback data. To remove a previous installation deliberately, use Windows **Settings → System → Storage → Temporary files**.
+
+| Environment | Verification |
+| --- | --- |
+| Windows 11 25H2 / 26H2 x64 | Target for desktop and packaged-app smoke tests |
+| AtlasOS on Windows 11 25H2 x64 | Target for a separate smoke test using the installed Atlas playbook and its options |
+| Windows on ARM | Current release workflow produces an x64 package. A native ARM64 build requires its own packaging and verification |
+| GitHub Actions quality job | Windows Server 2022 x64 with Python 3.13. Exercises source-level tests and does not cover Windows 11 or an Atlas desktop |
+
+The compatibility smoke test covers standard-user and elevated launch, Ukrainian UI, temporary files, locked files, directory junctions, unavailable Windows components, and installer updates. See the [Microsoft Windows release list](https://learn.microsoft.com/en-us/windows/release-health/supported-versions-windows-client) and [Atlas supported Windows versions](https://docs.atlasos.net/install-faq/windows-editions/).
+
 ## 1.2.0.0 build-52 — Installer update mode and recent release changelog
 
 - Installer detects an existing FreeCleaner installation and switches into update mode.

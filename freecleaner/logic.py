@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import sys
 import ctypes
+import errno
 import ctypes.wintypes
 import threading
 import subprocess
@@ -1857,41 +1858,15 @@ class PathFinder:
         return os.path.normpath(os.path.expandvars(path))
 
     @staticmethod
-    def _read_env_from_registry(root, reg_path: str) -> List[str]:
-        paths = set()
-        if not IS_WINDOWS:
-            return []
-        try:
-            with winreg.OpenKey(root, reg_path) as key:
-                for name in ("TEMP", "TMP"):
-                    try:
-                        value = winreg.QueryValueEx(key, name)[0]
-                        if value:
-                            paths.add(PathFinder.expand(value))
-                    except OSError:
-                        pass
-        except OSError:
-            pass
-        return list(paths)
-
-    @staticmethod
     def get_user_temp_paths() -> List[str]:
-        paths = set(PathFinder._read_env_from_registry(winreg.HKEY_CURRENT_USER, r"Environment")) if IS_WINDOWS else set()
-        for name in ("TEMP", "TMP"):
-            value = os.environ.get(name)
-            if value:
-                paths.add(PathFinder.expand(value))
-        return sorted(paths)
+        path = PathFinder._safe_join(os.environ.get("LOCALAPPDATA", ""), "Temp")
+        return [path] if path else []
 
     @staticmethod
     def get_system_temp_paths() -> List[str]:
-        if not IS_WINDOWS:
-            return []
-        reg = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
-        paths = set(PathFinder._read_env_from_registry(winreg.HKEY_LOCAL_MACHINE, reg))
-        if not paths:
-            paths.add(r"C:\Windows\Temp")
-        return sorted(paths)
+        windows = os.environ.get("WINDIR") or os.environ.get("SystemRoot", "")
+        path = PathFinder._safe_join(windows, "Temp")
+        return [path] if IS_WINDOWS and path else []
 
     @staticmethod
     def existing(paths: List[str]) -> List[str]:
@@ -1921,6 +1896,8 @@ class PathFinder:
             if not path:
                 continue
             expanded = PathFinder.expand(path)
+            if not os.path.isabs(expanded):
+                continue
             try:
                 abs_path = os.path.abspath(expanded)
             except Exception:
@@ -1955,12 +1932,10 @@ class PathFinder:
         return result
 
     @staticmethod
-    def _existing_unique(paths: List[str]) -> List[str]:
-        return PathFinder.unique_existing(paths)
-
-    @staticmethod
-    def _safe_join(*parts: str) -> str:
-        return os.path.normpath(os.path.join(*[p for p in parts if p]))
+    def _safe_join(base: str, *parts: str) -> str:
+        if not os.path.isabs(base):
+            return ""
+        return os.path.normpath(os.path.join(base, *parts))
 
     @staticmethod
     def get_program_files_paths() -> List[str]:
@@ -2027,16 +2002,11 @@ class PathFinder:
         or Program Files.
         """
         local = os.environ.get("LOCALAPPDATA", "")
-        appdata = os.environ.get("APPDATA", "")
         locallow = PathFinder.get_local_low_dir()
         windir = os.environ.get("WINDIR", r"C:\Windows")
         programdata = os.environ.get("PROGRAMDATA", r"C:\ProgramData")
-        system_drive = os.environ.get("SystemDrive", "C:")
         network_service_local = PathFinder._safe_join(windir, r"ServiceProfiles\NetworkService\AppData\Local")
         candidates: List[Tuple[str, str, str, str, bool]] = [
-            ("recent_docs", "task.recent_docs.title", "task.recent_docs.desc", PathFinder._safe_join(appdata, r"Microsoft\Windows\Recent"), False),
-            ("jump_lists_auto", "task.jump_lists.title", "task.jump_lists.desc", PathFinder._safe_join(appdata, r"Microsoft\Windows\Recent\AutomaticDestinations"), False),
-            ("jump_lists_custom", "task.jump_lists.title", "task.jump_lists.desc", PathFinder._safe_join(appdata, r"Microsoft\Windows\Recent\CustomDestinations"), False),
             ("thumb_cache", "task.thumb_cache.title", "task.thumb_cache.desc", PathFinder._safe_join(local, r"Microsoft\Windows\Explorer"), False),
             ("icon_cache_db", "task.icon_cache_db.title", "task.icon_cache_db.desc", PathFinder._safe_join(local, "IconCache.db"), False),
             ("inet_cache", "task.inet_cache.title", "task.inet_cache.desc", PathFinder._safe_join(local, r"Microsoft\Windows\INetCache"), False),
@@ -2056,8 +2026,6 @@ class PathFinder:
             ("windows_panther_logs", "task.windows_setup_logs.title", "task.windows_setup_logs.desc", PathFinder._safe_join(windir, "Panther"), True),
             ("windows_minidump", "task.memory_dumps.title", "task.memory_dumps.desc", PathFinder._safe_join(windir, "Minidump"), True),
             ("windows_memory_dump", "task.memory_dumps.title", "task.memory_dumps.desc", PathFinder._safe_join(windir, "MEMORY.DMP"), True),
-            ("windows_old", "task.windows_old.title", "task.windows_old.desc", PathFinder._safe_join(system_drive + os.sep, "Windows.old"), True),
-            ("update_cache_files", "task.update_cache_files.title", "task.update_cache_files.desc", PathFinder._safe_join(windir, r"SoftwareDistribution\Download"), True),
             ("delivery_opt_user", "task.delivery_opt.title", "task.delivery_opt.desc", PathFinder._safe_join(local, r"Microsoft\Windows\DeliveryOptimization\Cache"), False),
             ("delivery_opt_programdata", "task.delivery_opt.title", "task.delivery_opt.desc", PathFinder._safe_join(programdata, r"Microsoft\Windows\DeliveryOptimization\Cache"), True),
             ("delivery_opt_networkservice", "task.delivery_opt.title", "task.delivery_opt.desc", PathFinder._safe_join(network_service_local, r"Microsoft\Windows\DeliveryOptimization\Cache"), True),
@@ -2066,7 +2034,6 @@ class PathFinder:
             ("windows_system_temp", "task.windows_system_temp.title", "task.windows_system_temp.desc", PathFinder._safe_join(windir, "SystemTemp"), True),
             ("windows_programdata_caches", "task.windows_programdata_caches.title", "task.windows_programdata_caches.desc", PathFinder._safe_join(programdata, r"Microsoft\Windows\Caches"), True),
             ("windows_device_metadata_cache", "task.windows_device_metadata_cache.title", "task.windows_device_metadata_cache.desc", PathFinder._safe_join(programdata, r"Microsoft\Windows\DeviceMetadataCache\dmrccache"), True),
-            ("prefetch", "task.prefetch.title", "task.prefetch.desc", PathFinder._safe_join(windir, "Prefetch"), True),
         ]
         return [(k, t, d, p, a) for k, t, d, p, a in candidates if p and os.path.exists(p)]
 
@@ -2267,8 +2234,6 @@ class PathFinder:
             ("streamlabs_code_cache", "task.streaming_app_cache.title", "task.streaming_app_cache.desc", PathFinder._safe_join(appdata, r"slobs-client\Code Cache"), {"app": "Streamlabs Desktop"}),
             ("streamlabs_gpu_cache", "task.streaming_app_cache.title", "task.streaming_app_cache.desc", PathFinder._safe_join(appdata, r"slobs-client\GPUCache"), {"app": "Streamlabs Desktop"}),
             ("streamlabs_logs", "task.streaming_app_logs.title", "task.streaming_app_logs.desc", PathFinder._safe_join(appdata, r"slobs-client\logs"), {"app": "Streamlabs Desktop"}),
-            ("twitch_studio_cache", "task.streaming_app_cache.title", "task.streaming_app_cache.desc", PathFinder._safe_join(appdata, r"Twitch Studio\Cache"), {"app": "Twitch Studio"}),
-            ("twitch_studio_logs", "task.streaming_app_logs.title", "task.streaming_app_logs.desc", PathFinder._safe_join(appdata, r"Twitch Studio\Logs"), {"app": "Twitch Studio"}),
             ("xsplit_logs", "task.streaming_app_logs.title", "task.streaming_app_logs.desc", PathFinder._safe_join(appdata, r"SplitMediaLabs\XSplit Broadcaster\logs"), {"app": "XSplit Broadcaster"}),
             ("nvidia_broadcast_cache", "task.streaming_app_cache.title", "task.streaming_app_cache.desc", PathFinder._safe_join(local, r"NVIDIA Corporation\NVIDIA Broadcast\Cache"), {"app": "NVIDIA Broadcast"}),
             ("vdo_ninja_cache", "task.streaming_app_cache.title", "task.streaming_app_cache.desc", PathFinder._safe_join(local, r"VDO.Ninja\Cache"), {"app": "VDO.Ninja"}),
@@ -2278,7 +2243,6 @@ class PathFinder:
     @staticmethod
     def get_gaming_cache_targets() -> List[Tuple[str, str, str, str, bool]]:
         local = os.environ.get("LOCALAPPDATA", "")
-        appdata = os.environ.get("APPDATA", "")
         programdata = os.environ.get("PROGRAMDATA", r"C:\ProgramData")
         candidates = [
             ("dx_shader_cache", "task.dx_shader_cache.title", "task.dx_shader_cache.desc", PathFinder._safe_join(local, "D3DSCache"), False),
@@ -2305,7 +2269,6 @@ class PathFinder:
             ("ubisoft_cache", "task.launcher_cache.title", "task.launcher_cache.desc", PathFinder._safe_join(local, r"Ubisoft Game Launcher\cache"), False),
             ("gog_cache", "task.launcher_cache.title", "task.launcher_cache.desc", PathFinder._safe_join(programdata, r"GOG.com\Galaxy\webcache"), True),
             ("riot_cache", "task.launcher_cache.title", "task.launcher_cache.desc", PathFinder._safe_join(local, r"Riot Games\Riot Client\Cache"), False),
-            ("obs_browser_cache", "task.temp_capture_cache.title", "task.temp_capture_cache.desc", PathFinder._safe_join(appdata, r"obs-studio\plugin_config\obs-browser\Cache"), False),
         ]
         epic_saved = PathFinder._safe_join(local, r"EpicGamesLauncher\Saved")
         try:
@@ -2599,49 +2562,6 @@ class WindowsOps:
             )
             log_error(f"capture exception: {safe_args}: {exc}")
             return (1, str(exc))
-
-    @staticmethod
-    def schedule_delete_on_reboot(path: str) -> bool:
-        if not IS_WINDOWS or not path:
-            return False
-        try:
-            MOVEFILE_DELAY_UNTIL_REBOOT = 0x4
-            normalized = os.path.abspath(path)
-            candidates = [normalized]
-            # MoveFileExW handles long paths better with the extended prefix.
-            # Keep the normal path first so logs and Windows tools stay readable.
-            extended_prefix = "\\\\?\\"
-            unc_prefix = "\\\\?\\UNC\\"
-            if len(normalized) >= 248 and not normalized.startswith(extended_prefix):
-                if normalized.startswith("\\\\"):
-                    candidates.append(unc_prefix + normalized.lstrip("\\"))
-                else:
-                    candidates.append(extended_prefix + normalized)
-            for candidate in candidates:
-                try:
-                    ok = bool(ctypes.windll.kernel32.MoveFileExW(str(candidate), None, MOVEFILE_DELAY_UNTIL_REBOOT))
-                    log_system_response(
-                        "filesystem.schedule_delete_on_reboot",
-                        command={"path": normalized, "candidate": candidate},
-                        returncode="ok" if ok else "failed",
-                        stdout={"scheduled": ok},
-                        context={"api": "MoveFileExW"},
-                        level="INFO" if ok else "WARNING",
-                    )
-                    if ok:
-                        return True
-                except Exception as exc:
-                    log_system_response(
-                        "filesystem.schedule_delete_on_reboot",
-                        command={"path": normalized, "candidate": candidate},
-                        returncode="exception",
-                        stderr=str(exc),
-                        context={"api": "MoveFileExW"},
-                        level="WARNING",
-                    )
-            return False
-        except Exception:
-            return False
 
     @staticmethod
     def _split_registry_path(path: str) -> Optional[Tuple[Any, str, str]]:
@@ -3420,6 +3340,8 @@ class WindowsOps:
             if not path:
                 continue
             expanded = PathFinder.expand(path)
+            if not os.path.isabs(expanded):
+                continue
             key = os.path.normcase(os.path.abspath(expanded))
             if key in seen:
                 continue
@@ -4378,98 +4300,7 @@ class WindowsOps:
         except Exception:
             pass
 
-        # Fallback 1: call the same Shell API from PowerShell. This helps when
-        # the frozen Python process has a ctypes/Shell32 loading issue.
-        shell_api_script = r'''
-$ErrorActionPreference = 'Stop'
-Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-
-public static class FreeCleanerRecycleBin
-{
-    [StructLayout(LayoutKind.Sequential, Pack = 4)]
-    public struct SHQUERYRBINFO
-    {
-        public UInt32 cbSize;
-        public Int64 i64Size;
-        public Int64 i64NumItems;
-    }
-
-    [DllImport("Shell32.dll", CharSet = CharSet.Unicode)]
-    public static extern Int32 SHQueryRecycleBin(String pszRootPath, ref SHQUERYRBINFO pSHQueryRBInfo);
-
-    [DllImport("Shell32.dll", CharSet = CharSet.Unicode)]
-    public static extern Int32 SHEmptyRecycleBin(IntPtr hwnd, String pszRootPath, UInt32 dwFlags);
-}
-"@
-$info = New-Object FreeCleanerRecycleBin+SHQUERYRBINFO
-$info.cbSize = [Runtime.InteropServices.Marshal]::SizeOf($info)
-$queryResult = [FreeCleanerRecycleBin]::SHQueryRecycleBin($null, [ref]$info)
-if ($queryResult -eq 0 -and $info.i64NumItems -le 0) { exit 0 }
-$result = [FreeCleanerRecycleBin]::SHEmptyRecycleBin([IntPtr]::Zero, $null, 0x00000007)
-if ($result -eq 0) { exit 0 }
-exit 1
-'''
-        if WindowsOps.run_command_args(
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                shell_api_script,
-            ],
-            timeout=120,
-        ):
-            return True
-
-        # Fallback 2: Windows PowerShell 5+ exposes Clear-RecycleBin. Keep it
-        # as a last resort because it is absent on some older systems.
-        clear_cmdlet_script = r'''
-$ErrorActionPreference = 'Stop'
-if (-not (Get-Command Clear-RecycleBin -ErrorAction SilentlyContinue)) { exit 1 }
-try {
-    Clear-RecycleBin -Force -ErrorAction Stop
-    exit 0
-} catch {
-    # If it fails only because there is nothing to clear, treat it as success.
-    try {
-        Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public static class FreeCleanerRecycleBinQueryOnly
-{
-    [StructLayout(LayoutKind.Sequential, Pack = 4)]
-    public struct SHQUERYRBINFO
-    {
-        public UInt32 cbSize;
-        public Int64 i64Size;
-        public Int64 i64NumItems;
-    }
-    [DllImport("Shell32.dll", CharSet = CharSet.Unicode)]
-    public static extern Int32 SHQueryRecycleBin(String pszRootPath, ref SHQUERYRBINFO pSHQueryRBInfo);
-}
-"@
-        $info = New-Object FreeCleanerRecycleBinQueryOnly+SHQUERYRBINFO
-        $info.cbSize = [Runtime.InteropServices.Marshal]::SizeOf($info)
-        $queryResult = [FreeCleanerRecycleBinQueryOnly]::SHQueryRecycleBin($null, [ref]$info)
-        if ($queryResult -eq 0 -and $info.i64NumItems -le 0) { exit 0 }
-    } catch {}
-    exit 1
-}
-'''
-        return WindowsOps.run_command_args(
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                clear_cmdlet_script,
-            ],
-            timeout=120,
-        )
+        return False
 
     @staticmethod
     def try_enable_ultimate_performance() -> bool:
@@ -4532,23 +4363,12 @@ class SafeFS:
     def _is_reparse_point(path: str) -> bool:
         """Return True for symlinks/junctions/reparse points that must not be traversed."""
         try:
-            if os.path.islink(path):
-                return True
-            isjunction = getattr(os.path, "isjunction", None)
-            if isjunction and isjunction(path):
-                return True
-        except Exception:
-            pass
-
-        if IS_WINDOWS:
-            try:
-                FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
-                attrs = ctypes.windll.kernel32.GetFileAttributesW(str(SafeFS._extended_path(path)))
-                if attrs != -1 and (int(attrs) & FILE_ATTRIBUTE_REPARSE_POINT):
-                    return True
-            except Exception:
-                pass
-        return False
+            info = os.lstat(SafeFS._extended_path(path))
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
 
     @staticmethod
     def _path_contains_reparse_point(path: str) -> bool:
@@ -4561,7 +4381,7 @@ class SafeFS:
             current = drive + os.sep if drive else os.sep
             for part in [segment for segment in tail.replace("/", os.sep).split(os.sep) if segment]:
                 current = os.path.join(current, part)
-                if os.path.lexists(current) and SafeFS._is_reparse_point(current):
+                if SafeFS._is_reparse_point(current):
                     return True
         except (OSError, ValueError):
             return True
@@ -4599,7 +4419,7 @@ class SafeFS:
         drive roots, user/profile roots, Windows roots, and critical Windows
         subtrees even if a bad path is accidentally registered later.
         """
-        if not path:
+        if not os.path.isabs(path):
             return False
         try:
             abs_path = os.path.abspath(path)
@@ -4682,204 +4502,10 @@ class SafeFS:
         return True
 
     @staticmethod
-    def _clear_attributes(path: str, is_dir: bool = False) -> None:
-        candidates = [path]
-        extended = SafeFS._extended_path(path)
-        if extended != path:
-            candidates.append(extended)
-
-        for candidate in candidates:
-            try:
-                os.chmod(candidate, stat.S_IWRITE | stat.S_IREAD | (stat.S_IEXEC if is_dir else 0))
-            except OSError:
-                pass
-
-        if IS_WINDOWS:
-            for candidate in candidates:
-                try:
-                    attrs = 0x10 if is_dir else 0x80
-                    ctypes.windll.kernel32.SetFileAttributesW(str(candidate), attrs)
-                except Exception:
-                    pass
-
-    @staticmethod
-    def _prepare_tree(path: str) -> None:
-        # Do not run recursive attrib over the whole tree: on Windows it can walk
-        # into junctions/reparse points.  Attributes are cleared per file/folder
-        # right before removal, which is slower only on locked trees and much safer.
-        try:
-            SafeFS._clear_attributes(path, is_dir=os.path.isdir(path))
-        except Exception:
-            pass
-
-    @staticmethod
-    def _file_size(path: str) -> int:
-        try:
-            return int(os.lstat(path).st_size)
-        except OSError:
-            try:
-                return int(os.path.getsize(path))
-            except OSError:
-                return 0
-
-    @staticmethod
-    def _remove_file_native(path: str) -> bool:
-        for candidate in (path, SafeFS._extended_path(path)):
-            try:
-                os.remove(candidate)
-                return True
-            except FileNotFoundError:
-                return True
-            except IsADirectoryError:
-                return False
-            except OSError:
-                continue
-        return False
-
-    @staticmethod
-    def _is_obviously_locked(path: str) -> bool:
-        if not IS_WINDOWS:
-            return False
-        try:
-            GENERIC_READ = 0x80000000
-            FILE_SHARE_READ = 0x00000001
-            FILE_SHARE_WRITE = 0x00000002
-            OPEN_EXISTING = 3
-            FILE_ATTRIBUTE_NORMAL = 0x80
-            handle = ctypes.windll.kernel32.CreateFileW(
-                str(path),
-                GENERIC_READ,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                None,
-                OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
-                None,
-            )
-            if int(handle) in (-1, 0xFFFFFFFF):
-                err = int(ctypes.get_last_error() or 0)
-                return err in (32, 33)
-            ctypes.windll.kernel32.CloseHandle(handle)
-        except Exception:
-            return False
-        return False
-
-    @staticmethod
-    def _remove_file_powershell_literal(path: str) -> bool:
-        """Last-resort literal-path fallback without `$args[0]`.
-
-        Previous builds passed the target path through `$args[0]`; on some
-        PowerShell hosts this became null and generated hundreds of false errors.
-        Keep this fallback available for rare quoting/attribute edge-cases, but
-        do not call it for obviously locked temp files.
-        """
-        if not IS_WINDOWS or not path or not os.path.exists(path):
-            return not os.path.exists(path)
-        literal = _powershell_literal(path)
-        script = "$ErrorActionPreference='Stop'; $p=" + literal + "; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction Stop }"
-        ok = WindowsOps.run_command_args(
-            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
-            timeout=60,
-            noisy=False,
-            log_failure=False,
-            context={"feature": "filesystem_file_literal_fallback", "optional": True},
-        )
-        return ok and not os.path.exists(path)
-
-    @staticmethod
-    def _remove_dir_native(path: str) -> bool:
-        for candidate in (path, SafeFS._extended_path(path)):
-            try:
-                os.rmdir(candidate)
-                return True
-            except FileNotFoundError:
-                return True
-            except OSError:
-                continue
-        return False
-
-    @staticmethod
-    def _remove_file_shell(path: str) -> bool:
-        """No per-file external fallback during bulk cleanup.
-
-        Starting powershell.exe for hundreds of temp files made cleanup look
-        frozen and spammed logs.  Native deletion plus delete-on-reboot is the
-        safe path for locked/system files.
-        """
-        return False
-
-    @staticmethod
-    def _remove_dir_shell(path: str) -> bool:
-        """Deprecated external directory-removal fallback.
-
-        Directory cleanup is now handled by os.rmdir/extended paths and optional
-        delete-on-reboot scheduling.  No cmd.exe/PowerShell recursion is used, so
-        junction filtering cannot be bypassed.
-        """
-        return False
-
-    @staticmethod
-    def _dir_is_empty(path: str) -> bool:
-        try:
-            with os.scandir(path) as it:
-                return next(it, None) is None
-        except FileNotFoundError:
-            return True
-        except OSError:
-            return False
-
-    @staticmethod
-    def _schedule_for_delete(path: str) -> bool:
-        if not os.path.exists(path):
-            return True
-        try:
-            SafeFS._clear_attributes(path, is_dir=os.path.isdir(path))
-        except Exception:
-            pass
-        return WindowsOps.schedule_delete_on_reboot(path)
-
-    @staticmethod
-    def _count_remaining_entries(path: str) -> Tuple[int, int]:
-        if not path or not os.path.exists(path):
-            return 0, 0
-        if SafeFS._is_reparse_point(path):
-            return (0, 1) if os.path.isdir(path) else (1, 0)
-        if os.path.isfile(path):
-            return (1, 0)
-
-        files = 0
-        dirs = 0
-        stack = [path]
-        seen: Set[str] = set()
-        while stack:
-            current = stack.pop()
-            norm = SafeFS._norm_abs(current)
-            if norm in seen:
-                continue
-            seen.add(norm)
-            try:
-                with os.scandir(current) as it:
-                    for entry in it:
-                        try:
-                            if SafeFS._entry_is_reparse_point(entry):
-                                if entry.is_dir(follow_symlinks=False):
-                                    dirs += 1
-                                else:
-                                    files += 1
-                            elif entry.is_file(follow_symlinks=False):
-                                files += 1
-                            elif entry.is_dir(follow_symlinks=False):
-                                dirs += 1
-                                stack.append(entry.path)
-                        except OSError:
-                            continue
-            except OSError:
-                continue
-        return files, dirs
-
-    @staticmethod
     def fast_size(path: str, cancel_event: Optional[threading.Event] = None) -> int:
-        if not path or not os.path.exists(path):
+        if not SafeFS.is_safe_clean_target(path):
             return 0
+        path = SafeFS._extended_path(path)
         total = 0
         stack = [path]
         seen: Set[str] = set()
@@ -4909,7 +4535,7 @@ class SafeFS:
                             continue
             except (PermissionError, FileNotFoundError, NotADirectoryError, OSError):
                 try:
-                    if not SafeFS._is_reparse_point(current):
+                    if not SafeFS._is_reparse_point(current) and os.path.isfile(current):
                         total += max(0, int(os.path.getsize(current) or 0))
                 except OSError:
                     pass
@@ -4938,8 +4564,9 @@ class SafeFS:
         make the whole system feel frozen, especially when the system drive is
         almost full.
         """
-        if not path or not os.path.exists(path):
+        if not SafeFS.is_safe_clean_target(path):
             return 0
+        path = SafeFS._extended_path(path)
         deadline = time.monotonic() + max(0.15, float(max_seconds or 0.0))
         entries_seen = 0
         total = 0
@@ -4976,7 +4603,7 @@ class SafeFS:
                             continue
             except (PermissionError, FileNotFoundError, NotADirectoryError, OSError):
                 try:
-                    if not SafeFS._is_reparse_point(current):
+                    if not SafeFS._is_reparse_point(current) and os.path.isfile(current):
                         total += max(0, int(os.path.getsize(current) or 0))
                 except OSError:
                     pass
@@ -5006,9 +4633,6 @@ class SafeFS:
             "removed_bytes": 0,
             "files_removed": 0,
             "dirs_removed": 0,
-            "scheduled_reboot": 0,
-            "remaining_files": 0,
-            "remaining_dirs": 0,
             "skipped_links": 0,
             "skipped_busy": 0,
             "errors": 0,
@@ -5027,20 +4651,20 @@ class SafeFS:
             "removed_bytes": 0,
             "files_removed": 0,
             "dirs_removed": 0,
-            "scheduled_reboot": 0,
-            "remaining_files": 0,
-            "remaining_dirs": 0,
             "skipped_links": 0,
             "skipped_busy": 0,
             "errors": 0,
         }
-        if not path or not os.path.exists(path):
+        if not path:
             return result
 
         if not SafeFS.is_safe_clean_target(path):
             log_security(f"blocked unsafe cleanup target: {path}", level="WARNING")
             log_system_response("filesystem.clean_blocked", command={"path": path}, returncode="unsafe_target", stdout=result, context={"safe_guard": True}, level="WARNING")
             result["errors"] = 1
+            return result
+
+        if not os.path.exists(SafeFS._extended_path(path)):
             return result
 
         clean_started = time.perf_counter()
@@ -5071,84 +4695,53 @@ class SafeFS:
                 pending_progress_bytes += size
                 flush_progress(False)
 
-        def remove_single_file(file_path: str) -> bool:
+        def record_failure(error: OSError, item_path: str) -> None:
+            if getattr(error, "winerror", None) in (32, 33):
+                result["skipped_busy"] += 1
+                return
+            result["errors"] += 1
+            log_system_response(
+                "filesystem.delete_failed", command={"path": item_path},
+                returncode="failed", stderr=str(error), level="WARNING",
+            )
+
+        def remove_single_file(file_path: str) -> None:
+            if SafeFS._is_reparse_point(file_path):
+                result["skipped_links"] += 1
+                return
             try:
-                size = SafeFS._file_size(file_path)
-                SafeFS._clear_attributes(file_path, is_dir=False)
-                removed = SafeFS._remove_file_native(file_path)
-                if not removed:
-                    SafeFS._clear_attributes(file_path, is_dir=False)
-                    removed = SafeFS._remove_file_native(file_path)
-                if removed:
-                    mark_file_removed(size)
-                    return True
-                if not SafeFS._is_obviously_locked(file_path):
-                    removed = SafeFS._remove_file_shell(file_path)
-                    if removed:
-                        mark_file_removed(size)
-                        return True
-                if SafeFS._schedule_for_delete(file_path):
-                    result["scheduled_reboot"] += 1
-                    return True
-                # Locked/in-use temp files are normal on Windows.  Keep them out of
-                # errors.log and report them as skipped so QA can still see the
-                # remaining count without treating it as an app failure.
-                result["skipped_busy"] += 1
-                return False
-            except Exception as exc:
-                result["skipped_busy"] += 1
-                log_system_response(
-                    "filesystem.file_skip_exception",
-                    command={"path": file_path},
-                    returncode="skipped",
-                    stderr=str(exc),
-                    context={"phase": "file_delete"},
-                    level="INFO",
-                )
-                return False
+                size = os.lstat(file_path).st_size
+                os.unlink(file_path)
+            except FileNotFoundError:
+                return
+            except OSError as error:
+                record_failure(error, file_path)
+            else:
+                mark_file_removed(size)
 
         try:
-            if SafeFS._is_reparse_point(path):
-                result["errors"] = 1
+            if cancel_event.is_set():
                 return result
-            if os.path.isfile(path) or os.path.islink(path):
-                if not remove_single_file(path):
-                    result["remaining_files"] = 1 if os.path.exists(path) else 0
-                flush_progress(True)
+            target = SafeFS._extended_path(path)
+            if os.path.isfile(target):
+                remove_single_file(target)
                 return result
 
-            if not os.path.isdir(path):
-                return result
+            def on_walk_error(error: OSError) -> None:
+                record_failure(error, str(error.filename or path))
 
-            SafeFS._prepare_tree(path)
-
-            def on_walk_error(_error: OSError) -> None:
-                result["errors"] += 1
-
-            # Walk top-down so reparse points can be filtered before Python
-            # descends into them. This protects against junction/symlink cache
-            # entries that point outside the selected target. Directories are
-            # removed afterwards in reverse order to keep the target root intact.
             dirs_to_remove: List[str] = []
-            for root, dirs, files in os.walk(path, topdown=True, onerror=on_walk_error, followlinks=False):
+            for root, dirs, files in os.walk(target, topdown=True, onerror=on_walk_error, followlinks=False):
                 if cancel_event.is_set():
-                    flush_progress(True)
                     return result
-
-                if root != path and SafeFS._is_reparse_point(root):
-                    dirs[:] = []
+                if SafeFS._is_reparse_point(root):
+                    dirs.clear()
+                    result["skipped_links"] += 1
                     continue
-
                 safe_dirs: List[str] = []
-                for name in list(dirs):
+                for name in dirs:
                     dir_path = os.path.join(root, name)
-                    try:
-                        is_link = SafeFS._is_reparse_point(dir_path)
-                    except Exception:
-                        is_link = True
-                    if is_link:
-                        # Leave links/junctions in place rather than risk cleaning
-                        # a target outside the selected cache folder.
+                    if SafeFS._is_reparse_point(dir_path):
                         result["skipped_links"] += 1
                         continue
                     safe_dirs.append(name)
@@ -5157,51 +4750,23 @@ class SafeFS:
 
                 for name in files:
                     if cancel_event.is_set():
-                        flush_progress(True)
                         return result
-                    file_path = os.path.join(root, name)
-                    if SafeFS._is_reparse_point(file_path):
-                        result["skipped_links"] += 1
-                        continue
-                    remove_single_file(file_path)
+                    remove_single_file(os.path.join(root, name))
 
             for dir_path in reversed(dirs_to_remove):
                 if cancel_event.is_set():
-                    flush_progress(True)
                     return result
-                if not os.path.exists(dir_path):
-                    continue
                 if SafeFS._is_reparse_point(dir_path):
                     continue
-
-                SafeFS._clear_attributes(dir_path, is_dir=True)
-                removed = SafeFS._remove_dir_native(dir_path)
-
-                if removed:
+                try:
+                    os.rmdir(dir_path)
+                except FileNotFoundError:
+                    continue
+                except OSError as error:
+                    if error.errno != errno.ENOTEMPTY and getattr(error, "winerror", None) != 145:
+                        record_failure(error, dir_path)
+                else:
                     result["dirs_removed"] += 1
-                    continue
-
-                # If the folder still contains skipped links/junctions or locked
-                # children, keep it in place. Scheduling a non-empty folder for
-                # reboot deletion is too ambiguous and can make the UI claim a
-                # safer cleanup than what Windows will actually do later.
-                if SafeFS._dir_is_empty(dir_path) and SafeFS._schedule_for_delete(dir_path):
-                    result["scheduled_reboot"] += 1
-                    continue
-
-                result["skipped_busy"] += 1
-
-            remaining_files, remaining_dirs = SafeFS._count_remaining_entries(path)
-            result["remaining_files"] = remaining_files
-            result["remaining_dirs"] = remaining_dirs
-
-            # Keep scheduled-on-reboot items visible in the separate counter but
-            # do not double-count every remaining child as a new failure.
-            if remaining_files or remaining_dirs:
-                expected_remaining = result["scheduled_reboot"] + result.get("skipped_links", 0) + result.get("skipped_busy", 0)
-                result["errors"] += max(0, (remaining_files + remaining_dirs) - expected_remaining)
-
-            flush_progress(True)
             return result
         finally:
             flush_progress(True)
