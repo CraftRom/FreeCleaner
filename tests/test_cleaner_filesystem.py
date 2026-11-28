@@ -87,3 +87,52 @@ def test_cancel_before_deletion_preserves_files(tmp_path):
 
     assert result["removed_bytes"] == 0
     assert item.exists()
+
+
+def test_redirected_temp_paths_use_registered_scope_and_drop_overlapping_parent(monkeypatch, tmp_path):
+    from freecleaner.logic import WindowsOps
+
+    user = tmp_path / "SystemData" / "TEMP" / "User" / "S-1-5-21-111-222-1001"
+    machine = tmp_path / "SystemData" / "TEMP" / "System"
+    for path in (user, machine):
+        path.mkdir(parents=True)
+    targets = {
+        (False, "TEMP"): str(user),
+        (False, "TMP"): str(tmp_path),
+        (True, "TEMP"): str(machine),
+        (True, "TMP"): str(tmp_path / "SystemData" / "TEMP"),
+    }
+    monkeypatch.setattr(WindowsOps, "_query_registry_value", lambda key, name: targets[(key.startswith("HKLM"), name)])
+    monkeypatch.setenv("TEMP", str(machine))
+
+    assert PathFinder.redirected_temp_targets() == {
+        os.path.normcase(str(user)): False,
+        os.path.normcase(str(machine)): True,
+    }
+
+    machine.rmdir()
+    assert os.path.normcase(str(machine)) not in PathFinder.redirected_temp_targets()
+
+
+def test_age_filter_matches_analysis_and_preserves_recent_files_and_folders(tmp_path):
+    import time
+
+    cache = tmp_path / "Temp"
+    nested = cache / "nested"
+    nested.mkdir(parents=True)
+    old = nested / "old.txt"
+    fresh = cache / "recent.txt"
+    old.write_bytes(b"older")
+    fresh.write_bytes(b"recent")
+    now = time.time()
+    os.utime(old, (now - 172800, now - 172800))
+    cutoff = now - 86400
+
+    assert SafeFS.fast_size(str(cache), modified_before=cutoff) == 5
+    assert SafeFS.fast_size_many_limited([str(cache)], modified_before=cutoff) == 5
+    result = SafeFS.clean_directory(str(cache), lambda _chunk: None, threading.Event(), modified_before=cutoff)
+
+    assert result["removed_bytes"] == 5
+    assert not old.exists()
+    assert fresh.read_bytes() == b"recent"
+    assert nested.is_dir()

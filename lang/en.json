@@ -805,5 +805,19 @@
   "estimated_selection": "Estimated selection: {size}",
   "programs_inventory_count": "Programs: {count}",
   "programs_col_publisher": "Publisher",
-  "programs_col_estimated_size": "Estimated size"
+  "programs_col_estimated_size": "Estimated size",
+  "temp_rules_title": "TEMP rules",
+  "temp_rules_hint": "Choose how old files must be before cleanup. Saved rules appear in Cleaner and can be selected for a run.",
+  "temp_rules_no_targets": "Windows has no eligible redirected TEMP or TMP folders on a local fixed drive.",
+  "temp_rule_age": "Older than {days} days",
+  "temp_rule_off": "Rule off",
+  "temp_rule_title": "Redirected TEMP",
+  "temp_rule_desc": "Files older than {days} days in {path}",
+  "save_changes": "Save changes",
+  "clean_section_basic": "System cleanup",
+  "clean_section_apps": "Browsers and apps",
+  "clean_section_games": "Games and streaming",
+  "clean_section_deep": "Deep cleanup",
+  "optimizer_section_windows": "Windows gaming",
+  "optimizer_section_registry": "Registry settings"
 }

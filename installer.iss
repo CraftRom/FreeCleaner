@@ -21,6 +21,8 @@ AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion} ({#MyAppArch})
 AppPublisher={#MyAppPublisher}
 DefaultDirName={code:GetInstallDir}
+UsePreviousAppDir=no
+UsePreviousTasks=yes
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 LicenseFile=LICENSE
@@ -35,7 +37,7 @@ WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
 AlwaysRestart=no
-MinVersion=10.0
+MinVersion=10.0.17763
 #if MyAppArch == "win64"
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -64,23 +66,19 @@ Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{a
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\assets\icons\app.ico"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "{code:GetLaunchAfterInstallText}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "{code:GetLaunchAfterInstallText}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Registry]
-Root: HKLM; Subkey: "Software\FreeCleaner"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletekeyifempty
-Root: HKLM; Subkey: "Software\FreeCleaner"; ValueType: string; ValueName: "Version"; ValueData: "{#MyAppVersion}"; Flags: uninsdeletekeyifempty
-Root: HKLM; Subkey: "Software\FreeCleaner"; ValueType: string; ValueName: "LastInstallMode"; ValueData: "{code:GetInstallMode}"; Flags: uninsdeletekeyifempty
-Root: HKLM; Subkey: "Software\FreeCleaner"; ValueType: string; ValueName: "DefaultLanguage"; ValueData: "{code:GetSelectedLanguage}"; Flags: uninsdeletekeyifempty
-
-[UninstallDelete]
-Type: filesandordirs; Name: "{localappdata}\FreeCleaner\Temp"
+Root: HKLM; Subkey: "Software\FreeCleaner"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKLM; Subkey: "Software\FreeCleaner"; ValueType: string; ValueName: "Version"; ValueData: "{#MyAppVersion}"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKLM; Subkey: "Software\FreeCleaner"; ValueType: string; ValueName: "LastInstallMode"; ValueData: "{code:GetInstallMode}"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKLM; Subkey: "Software\FreeCleaner"; ValueType: string; ValueName: "DefaultLanguage"; ValueData: "{code:GetSelectedLanguage}"; Flags: uninsdeletevalue uninsdeletekeyifempty
 
 [Code]
 var
   IsUpdateInstall: Boolean;
   ExistingInstallDir: String;
   ExistingVersion: String;
-  ExistingLanguagePreference: String;
   SelectedLanguagePreference: String;
   DetectedSystemLanguage: String;
   LanguagePage: TInputOptionWizardPage;
@@ -246,88 +244,6 @@ begin
     Result := Key;
 end;
 
-function ExtractJsonStringValue(Content: String; Key: String): String;
-var
-  KeyToken: String;
-  P, C, Q1, Q2: Integer;
-begin
-  Result := '';
-  KeyToken := '"' + Key + '"';
-  P := Pos(KeyToken, Content);
-  if P <= 0 then Exit;
-  C := P + Length(KeyToken);
-  while (C <= Length(Content)) and (Copy(Content, C, 1) <> ':') do C := C + 1;
-  if C > Length(Content) then Exit;
-  Q1 := C + 1;
-  while (Q1 <= Length(Content)) and (Copy(Content, Q1, 1) <> '"') do Q1 := Q1 + 1;
-  if Q1 > Length(Content) then Exit;
-  Q2 := Q1 + 1;
-  while (Q2 <= Length(Content)) and (Copy(Content, Q2, 1) <> '"') do Q2 := Q2 + 1;
-  if Q2 > Length(Content) then Exit;
-  Result := Copy(Content, Q1 + 1, Q2 - Q1 - 1);
-end;
-
-function ReadLanguageFromConfigFile(Path: String): String;
-var
-  RawContent: AnsiString;
-  Content: String;
-begin
-  Result := '';
-  if FileExists(Path) then
-  begin
-    if LoadStringFromFile(Path, RawContent) then
-    begin
-      Content := RawContent;
-      Result := NormalizeLanguagePreference(ExtractJsonStringValue(Content, 'language'));
-      if Result = '' then Result := NormalizeLanguagePreference(ExtractJsonStringValue(Content, 'app_language'));
-      if Result = '' then Result := NormalizeLanguagePreference(ExtractJsonStringValue(Content, 'locale'));
-      if Result = '' then Result := NormalizeLanguagePreference(ExtractJsonStringValue(Content, 'default_language'));
-    end;
-  end;
-end;
-
-function ReadExistingLanguagePreference(): String;
-begin
-  Result := '';
-  { During updates prefer config from the installed app folder, then user config. }
-  if IsUpdateInstall and (ExistingInstallDir <> '') then
-    Result := ReadLanguageFromConfigFile(AddBackslash(ExistingInstallDir) + 'config.json');
-  if Result = '' then
-    Result := ReadLanguageFromConfigFile(ExpandConstant('{localappdata}\FreeCleaner\config.json'));
-  if Result = '' then
-    Result := 'auto';
-end;
-
-procedure SaveSelectedLanguageConfig();
-var
-  ConfigDir: String;
-  StatePath: String;
-  TempPath: String;
-  Content: AnsiString;
-begin
-  { Never edit the application's JSON configuration with string surgery.
-    The application consumes this one-purpose state file on next startup and
-    merges it through Python's JSON parser using an atomic config write. }
-  ConfigDir := ExpandConstant('{localappdata}\FreeCleaner');
-  StatePath := AddBackslash(ConfigDir) + 'installer-language.json';
-  TempPath := StatePath + '.tmp';
-  ForceDirectories(ConfigDir);
-  Content := '{"language":"' + NormalizeLanguagePreference(SelectedLanguagePreference) + '"}'#13#10;
-  DeleteFile(TempPath);
-  if not SaveStringToFile(TempPath, Content, False) then
-  begin
-    Log('Could not save temporary installer language state: ' + TempPath);
-    Exit;
-  end;
-  DeleteFile(StatePath);
-  if not RenameFile(TempPath, StatePath) then
-  begin
-    Log('Could not promote installer language state: ' + StatePath);
-    DeleteFile(TempPath);
-  end;
-end;
-
-
 procedure ApplyInstallerLanguageToWizard();
 begin
   if IsUpdateInstall then
@@ -349,59 +265,37 @@ begin
   Result := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{3D6B3E8F-7F21-4A7A-9C0A-F3EE7C1EA001}_is1';
 end;
 
-function ReadInstalledInfoFromRoot(RootKey: Integer): Boolean;
+function ReadExistingInstall(): Boolean;
 var
   DirValue: String;
-  VerValue: String;
-  ExeValue: String;
-begin
-  Result := False;
-  if RegQueryStringValue(RootKey, UninstallKey(), 'InstallLocation', DirValue) then
-  begin
-    if DirValue <> '' then
-    begin
-      ExistingInstallDir := RemoveBackslash(DirValue);
-      Result := True;
-    end;
-  end;
-  if RegQueryStringValue(RootKey, UninstallKey(), 'DisplayIcon', ExeValue) then
-  begin
-    if (ExistingInstallDir = '') and (ExeValue <> '') then
-      ExistingInstallDir := RemoveBackslash(ExtractFileDir(ExeValue));
-    Result := True;
-  end;
-  if RegQueryStringValue(RootKey, UninstallKey(), 'DisplayVersion', VerValue) then
-  begin
-    ExistingVersion := VerValue;
-    Result := True;
-  end;
-end;
-
-function ReadExistingInstall(): Boolean;
 begin
   ExistingInstallDir := '';
   ExistingVersion := '';
-  Result := ReadInstalledInfoFromRoot(HKLM);
-  if not Result then
-    Result := ReadInstalledInfoFromRoot(HKCU);
-  if not Result then
+  if RegQueryStringValue(HKLM, UninstallKey(), 'InstallLocation', DirValue) then
   begin
-    if FileExists(ExpandConstant('{autopf}\{#MyAppName}\{#MyAppExeName}')) then
-    begin
-      ExistingInstallDir := ExpandConstant('{autopf}\{#MyAppName}');
-      Result := True;
-    end;
+    if (DirValue <> '') and FileExists(AddBackslash(DirValue) + '{#MyAppExeName}') then
+      ExistingInstallDir := RemoveBackslash(DirValue);
   end;
+  Result := ExistingInstallDir <> '';
+  if Result then
+    RegQueryStringValue(HKLM, UninstallKey(), 'DisplayVersion', ExistingVersion);
   if ExistingVersion = '' then
-    ExistingVersion := 'installed copy';
+    ExistingVersion := '—';
 end;
 
 function InitializeSetup(): Boolean;
+var
+  StoredLanguage: String;
 begin
   IsUpdateInstall := ReadExistingInstall();
   DetectedSystemLanguage := DetectSystemLanguage();
-  ExistingLanguagePreference := ReadExistingLanguagePreference();
-  SelectedLanguagePreference := ExistingLanguagePreference;
+  SelectedLanguagePreference := 'auto';
+  if IsUpdateInstall and RegQueryStringValue(HKLM, 'Software\FreeCleaner', 'DefaultLanguage', StoredLanguage) then
+  begin
+    StoredLanguage := NormalizeLanguagePreference(StoredLanguage);
+    if StoredLanguage <> '' then
+      SelectedLanguagePreference := StoredLanguage;
+  end;
   Result := True;
 end;
 
@@ -446,7 +340,7 @@ begin
   Result := False;
   if IsUpdateInstall then
   begin
-    if (PageID = wpSelectDir) or (PageID = wpSelectProgramGroup) or (PageID = wpSelectTasks) then
+    if (PageID = LanguagePage.ID) or (PageID = wpSelectDir) or (PageID = wpSelectProgramGroup) or (PageID = wpSelectTasks) then
       Result := True;
   end;
 end;
@@ -497,12 +391,6 @@ begin
   end;
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
-begin
-  if CurStep = ssPostInstall then
-    SaveSelectedLanguageConfig();
-end;
-
 procedure CurPageChanged(CurPageID: Integer);
 var
   InfoText: String;
@@ -513,7 +401,8 @@ begin
       InfoText := UiText('update_title') + ': ' + ExistingVersion + ' -> {#MyAppVersion}'
     else
       InfoText := UiText('ready_new');
-    InfoText := InfoText + #13#10 + UiText('language_title') + ': ' + LanguageName(SelectedLanguagePreference);
+    if not IsUpdateInstall then
+      InfoText := InfoText + #13#10 + UiText('language_title') + ': ' + LanguageName(SelectedLanguagePreference);
 
     { Keep this comment free of nested PascalScript braces. Inno Setup closes
       brace comments at the first closing brace and then compiles the leftover

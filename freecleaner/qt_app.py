@@ -22,6 +22,7 @@ import webbrowser
 import shutil
 from dataclasses import dataclass
 from datetime import datetime
+from enum import IntEnum
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 try:
@@ -37,7 +38,9 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QDialogButtonBox,
     QFrame,
+    QHeaderView,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -52,6 +55,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QProgressBar,
+    QPlainTextEdit,
     QScrollArea,
     QSizePolicy,
     QStackedWidget,
@@ -90,6 +94,7 @@ from .logic import (
     get_update_download_path,
     get_updates_dir,
     get_user_data_dir,
+    get_runtime_base_dir,
     get_logs_dir,
     get_system_drive_info,
     get_windows_version,
@@ -101,6 +106,19 @@ from .logic import (
 )
 from .models import OperationResult
 from .runtime_logging import log_app, log_startup, log_error, log_action, log_qa_event, all_log_paths
+
+class Page(IntEnum):
+    HOME = 0
+    CLEANER = 1
+    PROGRAMS = 2
+    OPTIMIZER = 3
+    REGISTRY = 4
+    DIAGNOSTICS = 5
+    SETTINGS = 6
+
+
+TEMP_RULE_AGES = (0, 1, 3, 7, 14, 30, 90)
+
 
 APP_QSS = r"""
 * {
@@ -193,10 +211,6 @@ QFrame#SettingsCard[pressed="true"] {
 QFrame#SettingsCard[changed="true"] {
     border-left-color: #F59E0B;
 }
-QLabel#SettingsKey {
-    color: #8F928F;
-    font-size: 10px;
-}
 QLabel#SettingsRestart {
     color: #FFD166;
     font-size: 10px;
@@ -285,7 +299,7 @@ QPushButton:disabled, QToolButton:disabled {
     background: #191A19;
     border-color: #252625;
 }
-QLineEdit, QComboBox, QTextEdit, QListWidget, QTreeWidget {
+QLineEdit, QComboBox, QTextEdit, QPlainTextEdit, QListWidget, QTreeWidget {
     background: #202120;
     color: #F7F7F7;
     border: 1px solid #343534;
@@ -973,7 +987,7 @@ class DiagnosticCard(QFrame):
     def __init__(self, title: str, desc: str, button_text: str, callback: Callable[[], None], accent: str = "#76B900") -> None:
         super().__init__()
         self.setObjectName("DiagnosticCard")
-        self.setMinimumHeight(128)
+        self.setMinimumHeight(104)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(8)
@@ -983,6 +997,7 @@ class DiagnosticCard(QFrame):
         header.addWidget(self.indicator)
         title_label = QLabel(title)
         title_label.setObjectName("SectionTitle")
+        title_label.setWordWrap(True)
         header.addWidget(title_label, 1)
         layout.addLayout(header)
         desc_label = QLabel(desc)
@@ -1010,16 +1025,17 @@ class TaskRow(QFrame):
         self.task = task
         self.switch_mode = bool(switch)
         self.setObjectName("TaskRow")
-        self.setMinimumHeight(78 if switch else 84)
+        self.setMinimumHeight(60)
         self.setVisible(True)
         self.control = ToggleSwitch() if switch else QCheckBox()
         self.control.setEnabled(enabled)
+        self.control.setAccessibleName(title)
         self.control.setChecked(bool(task.default))
         self.control.stateChanged.connect(lambda _=None: self._on_control_changed())
 
         root = QHBoxLayout(self)
-        root.setContentsMargins(14, 12, 14, 12)
-        root.setSpacing(14)
+        root.setContentsMargins(12, 8, 12, 8)
+        root.setSpacing(10)
 
         if not switch:
             root.addWidget(self.control, 0, Qt.AlignVCenter)
@@ -1151,8 +1167,10 @@ class StatusCard(QFrame):
         layout.addWidget(accent)
         self.title_label = QLabel(title)
         self.title_label.setObjectName("Tiny")
+        self.title_label.setWordWrap(True)
         self.value_label = QLabel(value)
-        self.value_label.setStyleSheet("font-size: 20px; font-weight: 700; color: #FFFFFF;")
+        self.value_label.setWordWrap(True)
+        self.value_label.setStyleSheet("font-size: 17px; font-weight: 700; color: #FFFFFF;")
         layout.addWidget(self.title_label)
         layout.addWidget(self.value_label)
 
@@ -1168,7 +1186,7 @@ class Toast(QFrame):
         self.setObjectName("Toast")
         self.setProperty("tone", "success")
         self.setVisible(False)
-        self.setMinimumWidth(360)
+        self.setMinimumWidth(240)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(14, 10, 14, 10)
         self.label = QLabel("")
@@ -1176,6 +1194,9 @@ class Toast(QFrame):
         self.label.setWordWrap(True)
         layout.addWidget(self.label, 1)
         self._fade_target = "show"
+        self.hide_timer = QTimer(self)
+        self.hide_timer.setSingleShot(True)
+        self.hide_timer.timeout.connect(self.fade_out)
         # Keep the opacity effect because Qt allows only one graphics effect.
         # Shadow is intentionally not attached; simple flat NVIDIA-like UI is preferred.
 
@@ -1192,7 +1213,7 @@ class Toast(QFrame):
             self.move(x, y)
         self.raise_()
         UiFx.fade_in(self, 130)
-        QTimer.singleShot(2800, self.fade_out)
+        self.hide_timer.start(2800)
 
     def fade_out(self) -> None:
         if not self.isVisible():
@@ -1601,10 +1622,16 @@ class FreeCleanerQt(QMainWindow):
         log_startup("FreeCleanerQt.__init__ start")
         log_app("FreeCleanerQt window initialization started")
         log_qa_event("qt_window_init_start", thread=threading.current_thread().name, pid=os.getpid())
+        self._legacy_installer_state = ""
         self.config = self.load_config()
         self.lang_preference = self.normalize_language_preference(str(self.config.get("language", "auto")))
         self.lang_code = self.detect_initial_language()
         self.lang = LANG_PACKS.get(self.lang_code, LANG_PACKS.get("en", {}))
+        if self._legacy_installer_state and self.save_config():
+            try:
+                os.remove(self._legacy_installer_state)
+            except OSError as exc:
+                log_app(f"could not remove migrated installer state: {exc}", level="WARNING")
         self.is_admin = WindowsOps.is_admin()
         self.tasks: Dict[str, CleanerTask] = {}
         self.rows: Dict[str, TaskRow] = {}
@@ -1675,8 +1702,8 @@ class FreeCleanerQt(QMainWindow):
         icon = find_icon_path("app.ico") or find_icon_path("app.png")
         if icon:
             self.setWindowIcon(QIcon(icon))
-        self.resize(1360, 820)
-        self.setMinimumSize(1060, 680)
+        self.resize(1220, 760)
+        self.setMinimumSize(780, 480)
 
         root = QWidget()
         root.setObjectName("Root")
@@ -1748,10 +1775,7 @@ class FreeCleanerQt(QMainWindow):
                     raise ValueError("installer language state must be a JSON object")
                 requested = self.normalize_language_preference(str(state.get("language") or "auto"))
                 data["language"] = requested
-                try:
-                    os.remove(installer_state)
-                except OSError as exc:
-                    log_app(f"could not remove consumed installer language state: {exc}", level="WARNING")
+                self._legacy_installer_state = installer_state
         except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
             log_app(f"installer language state load failed: {exc}", level="WARNING")
             try:
@@ -1759,10 +1783,15 @@ class FreeCleanerQt(QMainWindow):
                 os.replace(installer_state, f"{installer_state}.corrupt_{stamp}")
             except OSError:
                 pass
+        if "language" not in data and getattr(sys, "frozen", False):
+            install_dir = WindowsOps._query_registry_value(r"HKLM\Software\FreeCleaner", "InstallDir")
+            if isinstance(install_dir, str) and SafeFS._norm_abs(install_dir) == SafeFS._norm_abs(get_runtime_base_dir()):
+                preference = WindowsOps._query_registry_value(r"HKLM\Software\FreeCleaner", "DefaultLanguage")
+                if isinstance(preference, str):
+                    data["language"] = self.normalize_language_preference(preference)
         return data
 
-
-    def save_config(self) -> None:
+    def save_config(self) -> bool:
         try:
             data = dict(self.config or {})
             data["language"] = self.lang_preference
@@ -1774,8 +1803,10 @@ class FreeCleanerQt(QMainWindow):
                 json.dump(data, fh, ensure_ascii=False, indent=2)
                 fh.write("\n")
             os.replace(tmp, CONFIG_PATH)
+            return True
         except Exception as exc:
             log_app(f"config save failed: {exc}", level="ERROR")
+            return False
 
     def setting_bool_from_config(self, key: str, default: bool = False) -> bool:
         value = (self.config or {}).get(key, default)
@@ -1851,7 +1882,7 @@ class FreeCleanerQt(QMainWindow):
     def build_top_bar(self, parent: QVBoxLayout) -> None:
         top = QFrame()
         top.setObjectName("TopBar")
-        top.setFixedHeight(56)
+        top.setFixedHeight(48)
         layout = QHBoxLayout(top)
         layout.setContentsMargins(16, 0, 16, 0)
         layout.setSpacing(10)
@@ -1897,7 +1928,7 @@ class FreeCleanerQt(QMainWindow):
             label = text if len(text) <= 10 else text[:9] + "…"
             btn = QToolButton()
             btn.setObjectName("NavButton")
-            btn.setFixedSize(78, 66)
+            btn.setFixedSize(78, 52)
             btn.setAutoRaise(True)
             icon_path = find_icon_path(os.path.join("nav", f"{icon_name}.svg")) or find_icon_path(os.path.join("nav", f"{icon_name}.png"))
             if icon_path:
@@ -1910,6 +1941,7 @@ class FreeCleanerQt(QMainWindow):
                 btn.setText(f"{fallback}\n{label}")
                 btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
             btn.setToolTip(text)
+            btn.setAccessibleName(text)
             btn.setCheckable(True)
             btn.clicked.connect(lambda _=False, i=idx: self.set_page(i))
             group.addButton(btn, idx)
@@ -1929,7 +1961,7 @@ class FreeCleanerQt(QMainWindow):
         if previous == index:
             return
         self.stack.setCurrentIndex(index)
-        if index == getattr(self, "programs_page_index", -1) and not getattr(self, "_program_scan_started", False):
+        if index == Page.PROGRAMS and not getattr(self, "_program_scan_started", False):
             QTimer.singleShot(150, self.start_program_scan)
         page = self.stack.currentWidget()
         if page is not None:
@@ -1985,8 +2017,8 @@ class FreeCleanerQt(QMainWindow):
     def content_page(self, title: str, subtitle: str = "") -> Tuple[QWidget, QVBoxLayout]:
         page = QWidget()
         outer = QVBoxLayout(page)
-        outer.setContentsMargins(20, 18, 20, 18)
-        outer.setSpacing(16)
+        outer.setContentsMargins(14, 12, 14, 12)
+        outer.setSpacing(10)
         head = QVBoxLayout()
         label = QLabel(title)
         label.setObjectName("PageTitle")
@@ -2004,7 +2036,9 @@ class FreeCleanerQt(QMainWindow):
             self.tr("home_title"),
             self.tr("home_subtitle"),
         )
-        self.build_home_page(home_layout)
+        home_scroll, _inner, home_content = self.scroll_container()
+        self.build_home_page(home_content)
+        home_layout.addWidget(home_scroll, 1)
         self.stack.addWidget(self.home_page)
 
         self.cleaner_page, cleaner_layout = self.content_page(
@@ -2019,7 +2053,7 @@ class FreeCleanerQt(QMainWindow):
             self.tr("programs_subtitle"),
         )
         self.build_programs_page(programs_layout)
-        self.programs_page_index = self.stack.addWidget(self.programs_page)
+        self.stack.addWidget(self.programs_page)
 
         self.optimizer_page, opt_layout = self.content_page(
             self.tr("optimizer_modules").strip(),
@@ -2039,7 +2073,9 @@ class FreeCleanerQt(QMainWindow):
             self.tr("diagnostics_modules"),
             self.tr("diagnostics_subtitle"),
         )
-        self.build_diagnostics_page(diag_layout)
+        diagnostics_scroll, _inner, diagnostics_content = self.scroll_container()
+        self.build_diagnostics_page(diagnostics_content)
+        diag_layout.addWidget(diagnostics_scroll, 1)
         self.stack.addWidget(self.diagnostics_page)
 
         self.settings_page, settings_layout = self.content_page(
@@ -2078,10 +2114,10 @@ class FreeCleanerQt(QMainWindow):
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(12)
-        self.home_selected_metric = self.home_tile(self.tr("home_tile_cleaner_title"), "0", self.tr("home_tile_cleaner_action"), lambda: self.set_page(1))
-        self.home_optimizer_metric = self.home_tile(self.tr("home_tile_optimizer_title"), self.tr("home_tile_optimizer_value"), self.tr("home_tile_optimizer_action"), lambda: self.set_page(2))
-        self.home_backup_metric = self.home_tile(self.tr("home_tile_registry_title"), "—", self.tr("home_tile_registry_action"), lambda: self.set_page(3))
-        self.home_diag_metric = self.home_tile(self.tr("home_tile_diagnostics_title"), self.tr("home_tile_diagnostics_value"), self.tr("home_tile_diagnostics_action"), lambda: self.set_page(4))
+        self.home_selected_metric = self.home_tile(self.tr("home_tile_cleaner_title"), "0", self.tr("home_tile_cleaner_action"), lambda: self.set_page(Page.CLEANER))
+        self.home_optimizer_metric = self.home_tile(self.tr("home_tile_optimizer_title"), self.tr("home_tile_optimizer_value"), self.tr("home_tile_optimizer_action"), lambda: self.set_page(Page.OPTIMIZER))
+        self.home_backup_metric = self.home_tile(self.tr("home_tile_registry_title"), "—", self.tr("home_tile_registry_action"), lambda: self.set_page(Page.REGISTRY))
+        self.home_diag_metric = self.home_tile(self.tr("home_tile_diagnostics_title"), self.tr("home_tile_diagnostics_value"), self.tr("home_tile_diagnostics_action"), lambda: self.set_page(Page.DIAGNOSTICS))
         for idx, tile in enumerate((self.home_selected_metric, self.home_optimizer_metric, self.home_backup_metric, self.home_diag_metric)):
             grid.addWidget(tile, idx // 2, idx % 2)
             QTimer.singleShot(80 + idx * 45, tile, lambda w=tile: UiFx.fade_in(w, 160))
@@ -2108,8 +2144,10 @@ class FreeCleanerQt(QMainWindow):
         layout.setSpacing(7)
         t = QLabel(title)
         t.setObjectName("SectionTitle")
+        t.setWordWrap(True)
         v = QLabel(value)
         v.setObjectName("HeroMetric")
+        v.setWordWrap(True)
         hint = QLabel(f"{action_text}  →")
         hint.setObjectName("TextLinkLabel")
         hint.setWordWrap(True)
@@ -2145,12 +2183,10 @@ class FreeCleanerQt(QMainWindow):
         self.card_selected = StatusCard(self.tr("selected_modules"), "0", "Green")
         self.card_junk = StatusCard(self.tr("junk_found"), "—", "Blue")
         self.card_disk = StatusCard(self.tr("system_drive"), "—", "Green")
-        self.card_admin = StatusCard(self.tr("admin_access"), self.tr("yes") if self.is_admin else self.tr("no"), "Green" if self.is_admin else "Amber")
         row.addWidget(self.card_selected, 0, 0)
         row.addWidget(self.card_junk, 0, 1)
         row.addWidget(self.card_disk, 0, 2)
-        row.addWidget(self.card_admin, 0, 3)
-        for column in range(4):
+        for column in range(3):
             row.setColumnStretch(column, 1)
         parent.addLayout(row)
 
@@ -2172,6 +2208,9 @@ class FreeCleanerQt(QMainWindow):
         reset_search = QPushButton(self.tr("clear_search") if self.tr("clear_search") != "clear_search" else "Очистити")
         reset_search.clicked.connect(lambda: self.search.setText(""))
         tlay.addWidget(reset_search)
+        self.temp_rules_btn = QPushButton(self.tr("temp_rules_title"))
+        self.temp_rules_btn.clicked.connect(self.configure_temp_rules)
+        tlay.addWidget(self.temp_rules_btn)
         parent.addWidget(toolbar)
 
         self.cleaner_scroll, self.cleaner_inner, self.cleaner_inner_layout = self.scroll_container()
@@ -2216,6 +2255,7 @@ class FreeCleanerQt(QMainWindow):
         actions.addWidget(self.refresh_registry_btn)
         hint = QLabel(self.tr("optimizer_toggle_hint"))
         hint.setObjectName("SectionSub")
+        hint.setWordWrap(True)
         actions.addWidget(hint, 1)
         parent.addLayout(actions)
 
@@ -2279,12 +2319,10 @@ class FreeCleanerQt(QMainWindow):
         clear.clicked.connect(lambda: self.log_box.clear())
         lh.addWidget(clear)
         parent.addWidget(log_head)
-        self.log_box = QTextEdit()
+        self.log_box = QPlainTextEdit()
         self.log_box.setReadOnly(True)
-        try:
-            self.log_box.document().setMaximumBlockCount(450)
-        except Exception:
-            pass
+        self.log_box.setMaximumBlockCount(450)
+        self.log_box.setMinimumHeight(145)
         parent.addWidget(self.log_box, 1)
 
     def build_programs_page(self, parent: QVBoxLayout) -> None:
@@ -2331,7 +2369,10 @@ class FreeCleanerQt(QMainWindow):
         self.program_tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.program_tree.customContextMenuRequested.connect(self.show_program_context_menu)
         self.program_tree.itemDoubleClicked.connect(lambda item, _col: self.open_program_location(item.data(0, Qt.UserRole) or {}))
-        self.program_tree.setMinimumHeight(430)
+        self.program_tree.setMinimumHeight(160)
+        self.program_tree.setTextElideMode(Qt.ElideMiddle)
+        self.program_tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.program_tree.header().setStretchLastSection(False)
         layout.addWidget(self.program_tree, 1)
         parent.addWidget(panel, 1)
 
@@ -2386,9 +2427,6 @@ class FreeCleanerQt(QMainWindow):
             ])
             item.setData(0, Qt.UserRole, entry)
             self.program_tree.addTopLevelItem(item)
-        if self.program_tree.topLevelItemCount() <= 550:
-            for col in range(self.program_tree.columnCount()):
-                self.program_tree.resizeColumnToContents(col)
         self.program_tree.setSortingEnabled(True)
         self.program_tree.sortItems(0, Qt.AscendingOrder)
         self.filter_program_rows()
@@ -2433,6 +2471,8 @@ class FreeCleanerQt(QMainWindow):
     def build_settings_page(self, parent: QVBoxLayout) -> None:
         tabs = QTabWidget()
         tabs.setDocumentMode(True)
+        tabs.setUsesScrollButtons(True)
+        tabs.setElideMode(Qt.ElideRight)
 
         interface, interface_layout = self.settings_tab_page()
         interface_layout.addWidget(self.settings_section_header(
@@ -2661,11 +2701,8 @@ class FreeCleanerQt(QMainWindow):
         subtitle_label = QLabel(subtitle)
         subtitle_label.setObjectName("SectionSub")
         subtitle_label.setWordWrap(True)
-        key_label = QLabel(f"config: {key}")
-        key_label.setObjectName("SettingsKey")
         text_box.addWidget(title_label)
         text_box.addWidget(subtitle_label)
-        text_box.addWidget(key_label)
         if restart_hint:
             restart_label = QLabel("застосовується після перезапуску")
             restart_label.setObjectName("SettingsRestart")
@@ -2719,11 +2756,8 @@ class FreeCleanerQt(QMainWindow):
         subtitle_label = QLabel(subtitle)
         subtitle_label.setObjectName("SectionSub")
         subtitle_label.setWordWrap(True)
-        key_label = QLabel(f"config: {key}")
-        key_label.setObjectName("SettingsKey")
         text_box.addWidget(title_label)
         text_box.addWidget(subtitle_label)
-        text_box.addWidget(key_label)
         layout.addLayout(text_box, 1)
         combo = QComboBox()
         combo.setMinimumWidth(220)
@@ -2760,6 +2794,7 @@ class FreeCleanerQt(QMainWindow):
         layout.setSpacing(4)
         t = QLabel(title)
         t.setObjectName("SectionTitle")
+        t.setWordWrap(True)
         layout.addWidget(t)
         if subtitle:
             sub = QLabel(subtitle)
@@ -2935,14 +2970,99 @@ class FreeCleanerQt(QMainWindow):
                 pass
 
     def register_tasks(self) -> None:
-        self.section(self.cleaner_inner_layout, "clean_basic", "Системне очищення")
-        self.section(self.cleaner_inner_layout, "clean_browser", "Браузери та застосунки")
-        self.section(self.cleaner_inner_layout, "clean_game", "Ігри та стрімінг")
-        self.section(self.cleaner_inner_layout, "clean_deep", "Глибоке очищення")
-        self.section(self.optimizer_inner_layout, "opt_core", "Windows gaming tweaks")
-        self.section(self.optimizer_inner_layout, "opt_registry", "Registry tweaks")
+        self.section(self.cleaner_inner_layout, "clean_basic", self.tr("clean_section_basic"))
+        self.section(self.cleaner_inner_layout, "clean_browser", self.tr("clean_section_apps"))
+        self.section(self.cleaner_inner_layout, "clean_game", self.tr("clean_section_games"))
+        self.section(self.cleaner_inner_layout, "clean_deep", self.tr("clean_section_deep"))
+        self.section(self.optimizer_inner_layout, "opt_core", self.tr("optimizer_section_windows"))
+        self.section(self.optimizer_inner_layout, "opt_registry", self.tr("optimizer_section_registry"))
+        self.section(self.cleaner_inner_layout, "clean_temp_rules", self.tr("temp_rules_title"))
         self.register_cleaner_tasks()
+        self.refresh_temp_rows()
         self.register_optimizer_tasks()
+        self.apply_search()
+        self.apply_optimizer_search()
+
+    def configure_temp_rules(self) -> None:
+        if self.thread is not None or self._closing:
+            return
+        targets = PathFinder.redirected_temp_targets()
+        if not targets:
+            QMessageBox.information(self, self.tr("temp_rules_title"), self.tr("temp_rules_no_targets"))
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle(self.tr("temp_rules_title"))
+        layout = QVBoxLayout(dialog)
+        hint = QLabel(self.tr("temp_rules_hint"))
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        existing = self.config.get("temp_cleanup_rules")
+        saved = dict(existing) if isinstance(existing, dict) else {}
+        controls = {}
+        for path, admin in targets.items():
+            label = QLabel(path)
+            label.setTextFormat(Qt.PlainText)
+            label.setWordWrap(True)
+            label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            layout.addWidget(label)
+            age = QComboBox()
+            age.setAccessibleName(path)
+            for days in TEMP_RULE_AGES:
+                age.addItem(self.trf("temp_rule_age", days=days) if days else self.tr("temp_rule_off"), days)
+            age.setCurrentIndex(max(0, age.findData(saved.get(path))))
+            age.setEnabled(not admin or self.is_admin)
+            layout.addWidget(age)
+            if admin and not self.is_admin:
+                layout.addWidget(QLabel(self.tr("admin_required_short")))
+            controls[path] = age
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Save).setText(self.tr("save_changes"))
+        buttons.button(QDialogButtonBox.Cancel).setText(self.tr("cancel"))
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.resize(480, dialog.sizeHint().height())
+        if dialog.exec() != QDialog.Accepted:
+            return
+        for path, age in controls.items():
+            if not age.isEnabled():
+                continue
+            if days := age.currentData():
+                saved[path] = days
+            else:
+                saved.pop(path, None)
+        previous = self.config
+        self.config = {**previous, "temp_cleanup_rules": saved}
+        if not self.save_config():
+            self.config = previous
+            self.show_toast(self.tr("action_failed_details"), "error")
+            return
+        self.refresh_temp_rows()
+        self.apply_search()
+        self.refresh_task_counts()
+        self.schedule_selection_estimate()
+
+    def refresh_temp_rows(self) -> None:
+        section = self.sections["clean_temp_rules"]
+        for row in section.rows:
+            self.tasks.pop(row.task.key)
+            self.rows.pop(row.task.key)
+            section.layout.removeWidget(row)
+            row.hide()
+            row.deleteLater()
+        section.rows.clear()
+        saved = self.config.get("temp_cleanup_rules")
+        if not isinstance(saved, dict) or not saved:
+            return
+        for index, (path, admin) in enumerate(PathFinder.redirected_temp_targets().items()):
+            days = saved.get(path)
+            if type(days) is not int or days not in TEMP_RULE_AGES[1:]:
+                continue
+            self.add_task("clean_temp_rules", CleanerTask(
+                key=f"temp_rule_{index}", title_key="temp_rule_title", desc_key="temp_rule_desc",
+                path=path, category="system", requires_admin=admin, temp_age_days=days,
+                fmt={"path": path, "days": str(days)},
+            ))
 
     def register_cleaner_tasks(self) -> None:
         for index, path in enumerate(PathFinder.existing(PathFinder.get_user_temp_paths())):
@@ -3430,7 +3550,7 @@ class FreeCleanerQt(QMainWindow):
                 workers = min(2, get_adaptive_workers("scan", len(tasks)))
                 log_qa_event("estimate_worker_start", token=token, tasks=len(tasks), workers=workers)
                 with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-                    futures = [executor.submit(SafeFS.fast_size_many_limited, self._task_paths(task), cancel_event, 2.5, 12000) for task in tasks]
+                    futures = [executor.submit(self.scan_cleanup_task, task, cancel_event, quick=True) for task in tasks]
                     for fut in concurrent.futures.as_completed(futures):
                         if cancel_event.is_set():
                             break
@@ -3727,7 +3847,7 @@ class FreeCleanerQt(QMainWindow):
                 match = row.matches(query)
                 row.setVisible(match)
                 visible = visible or match
-            UiFx.set_visible(section.container, visible or not query, animated=True, duration=130)
+            section.container.setVisible(visible)
 
     def _task_paths(self, task: CleanerTask) -> List[str]:
         paths: List[str] = []
@@ -3788,7 +3908,7 @@ class FreeCleanerQt(QMainWindow):
         if self.setting_bool("compact_event_log", True) and ("'run_args':" in line or '"command": [' in line):
             return
         if hasattr(self, "log_box"):
-            self.log_box.append(line)
+            self.log_box.appendPlainText(line)
         else:
             # Avoid printing during normal GUI/source startup; logs are written
             # to %LOCALAPPDATA%/FreeCleaner/logs/app.log instead.
@@ -3804,7 +3924,7 @@ class FreeCleanerQt(QMainWindow):
         self.cancel_cleaner_btn.setEnabled(busy)
         for btn in (
             getattr(self, "run_btn", None), getattr(self, "scan_btn", None), getattr(self, "reset_btn", None),
-            getattr(self, "refresh_registry_btn", None),
+            getattr(self, "refresh_registry_btn", None), getattr(self, "temp_rules_btn", None),
         ):
             if btn:
                 btn.setEnabled(not busy)
@@ -4141,6 +4261,17 @@ class FreeCleanerQt(QMainWindow):
             self._programmatic_change = False
         self.refresh_task_counts()
 
+    def scan_cleanup_task(self, task: CleanerTask, cancel: threading.Event, *, quick: bool = False) -> int:
+        if task.temp_age_days and not self.temp_rule_available(task):
+            return 0
+        cutoff = time.time() - task.temp_age_days * 86400 if task.temp_age_days else None
+        scan = SafeFS.fast_size_many_limited if quick else SafeFS.fast_size_many
+        return scan(self._task_paths(task), cancel, modified_before=cutoff)
+
+    def temp_rule_available(self, task: CleanerTask) -> bool:
+        admin = PathFinder.redirected_temp_targets().get(task.path or "")
+        return admin is not None and (not admin or self.is_admin) and admin == task.requires_admin
+
     def start_analysis(self) -> None:
         tasks = [t for t in self.selected_tasks(include_optimizer=False) if t.kind == "directory" and self._task_paths(t)]
         if not tasks:
@@ -4151,7 +4282,7 @@ class FreeCleanerQt(QMainWindow):
             count = len(tasks)
             workers = min(2, get_adaptive_workers("scan", count))
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-                future_map = {executor.submit(SafeFS.fast_size_many, self._task_paths(task), self.cancel_event): task for task in tasks}
+                future_map = {executor.submit(self.scan_cleanup_task, task, self.cancel_event): task for task in tasks}
                 for idx, fut in enumerate(concurrent.futures.as_completed(future_map), start=1):
                     task = future_map[fut]
                     try:
@@ -4174,7 +4305,10 @@ class FreeCleanerQt(QMainWindow):
         prompt.setText(self.trf("confirm_clean_selection", count=len(tasks)))
         prompt.setIcon(QMessageBox.Warning)
         prompt.setTextFormat(Qt.PlainText)
-        prompt.setDetailedText("\n".join(self.task_text(task)[0] for task in tasks))
+        prompt.setDetailedText("\n".join(
+            f"{self.task_text(task)[0]}: {task.path}" if task.temp_age_days else self.task_text(task)[0]
+            for task in tasks
+        ))
         prompt.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
         prompt.setDefaultButton(QMessageBox.Cancel)
         prompt.button(QMessageBox.Yes).setText(self.tr("clean_selected"))
@@ -4191,13 +4325,24 @@ class FreeCleanerQt(QMainWindow):
 
         def job(emit: Callable[[int, str], None]) -> Dict[str, Any]:
             removed = skipped = errors = 0
+            now = time.time()
             for index, (task, paths, title) in enumerate(jobs, start=1):
                 if self.cancel_event.is_set():
                     break
                 start_percent = int((index - 1) / len(jobs) * 100)
                 emit(start_percent, title)
                 if task.kind == "directory":
-                    counters = SafeFS.clean_many(paths, lambda _chunk: None, self.cancel_event)
+                    if task.temp_age_days:
+                        if not self.temp_rule_available(task):
+                            errors += 1
+                            emit(start_percent, f"{title} · {self.tr('tweak_unavailable_system')}")
+                            continue
+                        counters = SafeFS.clean_directory(
+                            task.path or "", lambda _chunk: None, self.cancel_event,
+                            modified_before=now - task.temp_age_days * 86400,
+                        )
+                    else:
+                        counters = SafeFS.clean_many(paths, lambda _chunk: None, self.cancel_event)
                     removed += counters["removed_bytes"]
                     skipped += counters["skipped_busy"] + counters["skipped_links"]
                     errors += counters["errors"]

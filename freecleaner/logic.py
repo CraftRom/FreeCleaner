@@ -1850,6 +1850,7 @@ class CleanerTask:
     reboot_required: bool = False
     # UI hint: cleanup actions should stay checkboxes, optimizer tweaks should be switches.
     control: str = "auto"
+    temp_age_days: int = 0
 
 
 class PathFinder:
@@ -1867,6 +1868,62 @@ class PathFinder:
         windows = os.environ.get("WINDIR") or os.environ.get("SystemRoot", "")
         path = PathFinder._safe_join(windows, "Temp")
         return [path] if IS_WINDOWS and path else []
+
+    @staticmethod
+    def redirected_temp_targets() -> Dict[str, bool]:
+        """Return dedicated TEMP/TMP paths and whether they need admin rights."""
+        standard = {
+            SafeFS._norm_abs(path)
+            for path in PathFinder.get_user_temp_paths() + PathFinder.get_system_temp_paths()
+        }
+        protected_roots = {
+            SafeFS._norm_abs(root)
+            for root in [
+                os.environ.get("WINDIR") or os.environ.get("SystemRoot", ""),
+                *PathFinder.get_program_files_paths(), get_user_data_dir(create=False),
+            ]
+            if root
+        }
+        candidates: Dict[str, bool] = {}
+        for key, admin in (
+            (r"HKCU\Environment", False),
+            (r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment", True),
+        ):
+            for name in ("TEMP", "TMP"):
+                value = WindowsOps._query_registry_value(key, name)
+                if not isinstance(value, str):
+                    continue
+                raw = os.path.expandvars(value.strip())
+                if not os.path.isabs(raw) or raw.startswith(("\\", "//")):
+                    continue
+                path = os.path.normpath(raw)
+                drive, tail = os.path.splitdrive(path)
+                parts = tail.replace("\\", "/").strip("/").casefold().split("/")
+                dedicated = parts[-1] in {"temp", "tmp"}
+                if admin:
+                    dedicated |= parts[-2:] in (["temp", "system"], ["tmp", "system"])
+                elif len(parts) >= 3:
+                    dedicated |= (
+                        parts[-3] in {"temp", "tmp"} and parts[-2] == "user"
+                        and re.fullmatch(r"s-1-(?:\d+-)+\d+", parts[-1]) is not None
+                    )
+                canonical = SafeFS._norm_abs(path)
+                if not dedicated or not SafeFS.is_safe_clean_target(path) or not os.path.isdir(SafeFS._extended_path(path)):
+                    continue
+                if IS_WINDOWS and (not drive or ctypes.windll.kernel32.GetDriveTypeW(drive + os.sep) != 3):
+                    continue
+                if any(
+                    canonical == root or canonical.startswith(root + os.sep) or root.startswith(canonical + os.sep)
+                    for root in standard | protected_roots
+                ):
+                    continue
+                candidates[canonical] = candidates.get(canonical, False) or admin
+
+        # A parent scenario would also delete files belonging to the more specific scope.
+        return {
+            path: admin for path, admin in candidates.items()
+            if not any(other.startswith(path + os.sep) for other in candidates)
+        }
 
     @staticmethod
     def existing(paths: List[str]) -> List[str]:
@@ -4247,52 +4304,24 @@ class SafeFS:
         return True
 
     @staticmethod
-    def fast_size(path: str, cancel_event: Optional[threading.Event] = None) -> int:
-        if not SafeFS.is_safe_clean_target(path):
-            return 0
-        path = SafeFS._extended_path(path)
-        total = 0
-        stack = [path]
-        seen: Set[str] = set()
-        while stack:
-            if cancel_event is not None and cancel_event.is_set():
-                break
-            current = stack.pop()
-            norm = SafeFS._norm_abs(current)
-            if norm in seen:
-                continue
-            seen.add(norm)
-            try:
-                if SafeFS._is_reparse_point(current):
-                    continue
-                with os.scandir(current) as it:
-                    for entry in it:
-                        if cancel_event is not None and cancel_event.is_set():
-                            break
-                        try:
-                            if SafeFS._entry_is_reparse_point(entry):
-                                continue
-                            if entry.is_file(follow_symlinks=False):
-                                total += max(0, int(entry.stat(follow_symlinks=False).st_size or 0))
-                            elif entry.is_dir(follow_symlinks=False):
-                                stack.append(entry.path)
-                        except (PermissionError, FileNotFoundError, OSError):
-                            continue
-            except (PermissionError, FileNotFoundError, NotADirectoryError, OSError):
-                try:
-                    if not SafeFS._is_reparse_point(current) and os.path.isfile(current):
-                        total += max(0, int(os.path.getsize(current) or 0))
-                except OSError:
-                    pass
-        return total
+    def fast_size(
+        path: str, cancel_event: Optional[threading.Event] = None, *,
+        modified_before: Optional[float] = None,
+    ) -> int:
+        return SafeFS.fast_size_limited(
+            path, cancel_event, float("inf"), None, modified_before=modified_before,
+        )
 
     @staticmethod
-    def fast_size_many(paths: List[str], cancel_event: Optional[threading.Event] = None) -> int:
+    def fast_size_many(
+        paths: List[str], cancel_event: Optional[threading.Event] = None, *,
+        modified_before: Optional[float] = None,
+    ) -> int:
         total = 0
         for path in PathFinder.unique_existing(paths):
             if cancel_event is not None and cancel_event.is_set():
                 break
-            total += max(0, SafeFS.fast_size(path, cancel_event))
+            total += max(0, SafeFS.fast_size(path, cancel_event, modified_before=modified_before))
         return total
 
     @staticmethod
@@ -4300,7 +4329,8 @@ class SafeFS:
         path: str,
         cancel_event: Optional[threading.Event] = None,
         max_seconds: float = 2.5,
-        max_entries: int = 12000,
+        max_entries: Optional[int] = 12000,
+        *, modified_before: Optional[float] = None,
     ) -> int:
         """Bounded estimator for live UI selection previews.
 
@@ -4320,7 +4350,7 @@ class SafeFS:
         while stack:
             if cancel_event is not None and cancel_event.is_set():
                 break
-            if entries_seen >= max_entries or time.monotonic() >= deadline:
+            if (max_entries is not None and entries_seen > max_entries) or time.monotonic() >= deadline:
                 break
             current = stack.pop()
             norm = SafeFS._norm_abs(current)
@@ -4335,13 +4365,15 @@ class SafeFS:
                         if cancel_event is not None and cancel_event.is_set():
                             break
                         entries_seen += 1
-                        if entries_seen >= max_entries or time.monotonic() >= deadline:
+                        if (max_entries is not None and entries_seen > max_entries) or time.monotonic() >= deadline:
                             break
                         try:
                             if SafeFS._entry_is_reparse_point(entry):
                                 continue
                             if entry.is_file(follow_symlinks=False):
-                                total += max(0, int(entry.stat(follow_symlinks=False).st_size or 0))
+                                info = entry.stat(follow_symlinks=False)
+                                if modified_before is None or info.st_mtime < modified_before:
+                                    total += max(0, info.st_size)
                             elif entry.is_dir(follow_symlinks=False):
                                 stack.append(entry.path)
                         except (PermissionError, FileNotFoundError, OSError):
@@ -4349,7 +4381,9 @@ class SafeFS:
             except (PermissionError, FileNotFoundError, NotADirectoryError, OSError):
                 try:
                     if not SafeFS._is_reparse_point(current) and os.path.isfile(current):
-                        total += max(0, int(os.path.getsize(current) or 0))
+                        info = os.lstat(current)
+                        if modified_before is None or info.st_mtime < modified_before:
+                            total += max(0, info.st_size)
                 except OSError:
                     pass
         return total
@@ -4359,7 +4393,8 @@ class SafeFS:
         paths: List[str],
         cancel_event: Optional[threading.Event] = None,
         max_seconds: float = 2.5,
-        max_entries: int = 12000,
+        max_entries: Optional[int] = 12000,
+        *, modified_before: Optional[float] = None,
     ) -> int:
         total = 0
         started = time.monotonic()
@@ -4369,11 +4404,14 @@ class SafeFS:
             remaining = max(0.1, float(max_seconds or 0.0) - (time.monotonic() - started))
             if remaining <= 0.1:
                 break
-            total += max(0, SafeFS.fast_size_limited(path, cancel_event, remaining, max_entries))
+            total += max(0, SafeFS.fast_size_limited(path, cancel_event, remaining, max_entries, modified_before=modified_before))
         return total
 
     @staticmethod
-    def clean_many(paths: List[str], on_bytes_removed: Callable[[int], None], cancel_event: threading.Event) -> Dict[str, int]:
+    def clean_many(
+        paths: List[str], on_bytes_removed: Callable[[int], None], cancel_event: threading.Event, *,
+        modified_before: Optional[float] = None,
+    ) -> Dict[str, int]:
         total_result = {
             "removed_bytes": 0,
             "files_removed": 0,
@@ -4385,13 +4423,16 @@ class SafeFS:
         for path in PathFinder.unique_existing(paths):
             if cancel_event.is_set():
                 break
-            result = SafeFS.clean_directory(path, on_bytes_removed, cancel_event)
+            result = SafeFS.clean_directory(path, on_bytes_removed, cancel_event, modified_before=modified_before)
             for key, value in result.items():
                 total_result[key] = total_result.get(key, 0) + int(value or 0)
         return total_result
 
     @staticmethod
-    def clean_directory(path: str, on_bytes_removed: Callable[[int], None], cancel_event: threading.Event) -> Dict[str, int]:
+    def clean_directory(
+        path: str, on_bytes_removed: Callable[[int], None], cancel_event: threading.Event, *,
+        modified_before: Optional[float] = None,
+    ) -> Dict[str, int]:
         result = {
             "removed_bytes": 0,
             "files_removed": 0,
@@ -4455,14 +4496,16 @@ class SafeFS:
                 result["skipped_links"] += 1
                 return
             try:
-                size = os.lstat(file_path).st_size
+                info = os.lstat(file_path)
+                if modified_before is not None and info.st_mtime >= modified_before:
+                    return
                 os.unlink(file_path)
             except FileNotFoundError:
                 return
             except OSError as error:
                 record_failure(error, file_path)
             else:
-                mark_file_removed(size)
+                mark_file_removed(info.st_size)
 
         try:
             if cancel_event.is_set():
@@ -4490,7 +4533,8 @@ class SafeFS:
                         result["skipped_links"] += 1
                         continue
                     safe_dirs.append(name)
-                    dirs_to_remove.append(dir_path)
+                    if modified_before is None:
+                        dirs_to_remove.append(dir_path)
                 dirs[:] = safe_dirs
 
                 for name in files:
