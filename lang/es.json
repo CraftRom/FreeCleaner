@@ -812,5 +812,6 @@
   "optimizer_open_gamemode": "Ajustes del modo Juego",
   "optimizer_open_captures": "Ajustes de captura",
   "optimizer_open_graphics": "Ajustes de gráficos",
-  "optimizer_settings_unavailable": "No se pudo abrir esta página de Configuración de Windows."
+  "optimizer_settings_unavailable": "No se pudo abrir esta página de Configuración de Windows.",
+  "home_optimizer_active_fmt": "Activos: {count}"
 }
