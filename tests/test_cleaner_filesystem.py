@@ -92,6 +92,9 @@ def test_cancel_before_deletion_preserves_files(tmp_path):
 def test_redirected_temp_paths_use_registered_scope_and_drop_overlapping_parent(monkeypatch, tmp_path):
     from freecleaner.logic import WindowsOps
 
+    # Windows CI puts tmp_path under the real profile's LocalAppData Temp.
+    # Model a separate standard Temp so the redirected fixture is outside it.
+    monkeypatch.setattr(PathFinder, "get_user_temp_paths", lambda: [str(tmp_path / "profile" / "Temp")])
     user = tmp_path / "SystemData" / "TEMP" / "User" / "S-1-5-21-111-222-1001"
     machine = tmp_path / "SystemData" / "TEMP" / "System"
     for path in (user, machine):
