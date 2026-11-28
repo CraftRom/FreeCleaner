@@ -165,3 +165,78 @@ def test_game_mode_success_requires_readback(qtbot, monkeypatch):
     qtbot.addWidget(window)
     window.start_toggle_task("enable_game_mode", True)
     window.close()
+
+
+def test_startup_shows_only_the_styled_main_window(qapp, qtbot, monkeypatch):
+    from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtWidgets import QWidget
+
+    from freecleaner.qt_app import APP_QSS, FreeCleanerQt, launch_existing_app
+
+    monkeypatch.setattr(FreeCleanerQt, "load_config", lambda _self: {"language": "uk"})
+    monkeypatch.setattr(FreeCleanerQt, "refresh_backup_state", lambda _self: None)
+    shown = []
+
+    class WindowObserver(QObject):
+        def eventFilter(self, widget, event):  # noqa: N802
+            if event.type() == QEvent.Show and isinstance(widget, QWidget) and widget.isWindow():
+                shown.append((widget, widget.windowOpacity(), qapp.styleSheet()))
+            return False
+
+    observer = WindowObserver()
+    qapp.installEventFilter(observer)
+
+    def process_startup():
+        qtbot.wait(50)
+        assert len(shown) == 1
+        window, opacity, stylesheet = shown[0]
+        assert isinstance(window, FreeCleanerQt)
+        assert window.isVisible()
+        assert window.centralWidget().graphicsEffect() is None
+        assert opacity == 1.0
+        assert stylesheet == APP_QSS
+        window.close()
+        return 0
+
+    stylesheet = qapp.styleSheet()
+    monkeypatch.setattr(qapp, "exec", process_startup)
+    try:
+        assert launch_existing_app(qapp) == 0
+    finally:
+        qapp.removeEventFilter(observer)
+        qapp.setStyleSheet(stylesheet)
+
+
+def test_home_and_sidebar_support_keyboard_navigation(qtbot, monkeypatch):
+    from freecleaner.qt_app import FreeCleanerQt, Page
+
+    monkeypatch.setattr(FreeCleanerQt, "load_config", lambda _self: {"language": "uk"})
+    monkeypatch.setattr(FreeCleanerQt, "refresh_backup_state", lambda _self: None)
+    window = FreeCleanerQt()
+    qtbot.addWidget(window)
+    window.show()
+    window.activateWindow()
+    qtbot.waitUntil(window.isActiveWindow)
+
+    tile = window.home_selected_metric
+    assert tile.accessibleName() == window.tr("home_tile_cleaner_title")
+    tile.setFocus()
+    qtbot.keyClick(tile, Qt.Key_Return)
+    assert window.stack.currentIndex() == Page.CLEANER
+    qtbot.keyClick(window, Qt.Key_4, modifier=Qt.AltModifier)
+    qtbot.waitUntil(lambda: window.stack.currentIndex() == Page.OPTIMIZER)
+    qtbot.keyClick(window, Qt.Key_F, modifier=Qt.ControlModifier)
+    qtbot.waitUntil(window.optimizer_search.hasFocus)
+    window.close()
+
+
+def test_switch_thumb_tracks_updates_while_signals_are_blocked(qtbot):
+    switch = ToggleSwitch()
+    qtbot.addWidget(switch)
+    switch.show()
+    switch.blockSignals(True)
+    switch.setChecked(True)
+    assert switch.isChecked()
+    assert switch.get_position() == 1.0
+    switch.setChecked(False)
+    assert switch.get_position() == 0.0

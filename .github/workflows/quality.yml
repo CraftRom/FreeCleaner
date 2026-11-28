@@ -49,5 +49,10 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: python -B -m pytest -q -p no:cacheprovider
 
+      - name: Check the first window with the native Qt backend
+        env:
+          QT_QPA_PLATFORM: windows
+        run: python -B -m pytest -q -p no:cacheprovider tests/test_qt_widgets.py -k startup_shows_only
+
       - name: Dependency audit
         run: python -m pip_audit -r requirements.txt --progress-spinner off
