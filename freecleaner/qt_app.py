@@ -29,7 +29,7 @@ try:
 except Exception:  # pragma: no cover
     winreg = None  # type: ignore
 
-from PySide6.QtCore import QObject, Qt, QThread, Signal, QSize, QTimer, Property, QEvent, QPropertyAnimation, QVariantAnimation, QEasingCurve, QPoint
+from PySide6.QtCore import QObject, Qt, QThread, Signal, QSize, QTimer, Property, QEvent, QPropertyAnimation, QVariantAnimation, QEasingCurve
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -92,6 +92,7 @@ from .logic import (
     get_user_data_dir,
     get_logs_dir,
     get_system_drive_info,
+    get_windows_version,
     guess_download_filename,
     language_display_name,
     launch_update_installer,
@@ -99,7 +100,7 @@ from .logic import (
     verify_authenticode_signature,
 )
 from .models import OperationResult
-from .runtime_logging import log_app, log_startup, log_error, log_action, log_security, log_qa_event, all_log_paths
+from .runtime_logging import log_app, log_startup, log_error, log_action, log_qa_event, all_log_paths
 
 APP_QSS = r"""
 * {
@@ -966,8 +967,6 @@ class WorkerBridge(QObject):
 class ProgramsBridge(QObject):
     scan_finished = Signal(object)
     scan_failed = Signal(str)
-    cleanup_finished = Signal(object)
-    cleanup_failed = Signal(str)
 
 
 class DiagnosticCard(QFrame):
@@ -1240,184 +1239,6 @@ def _program_norm(value: str) -> str:
     return " ".join(value.split())
 
 
-_PROGRAM_TOKEN_STOP = {
-    "app", "apps", "application", "setup", "installer", "install", "uninstall", "update", "updater",
-    "helper", "runtime", "service", "services", "launcher", "common", "files", "file", "program",
-    "programs", "package", "packages", "cache", "data", "local", "roaming", "locallow", "user",
-    "users", "x64", "x86", "win64", "win32", "version", "freecleaner",
-}
-
-# Never classify these AppData children as removed-program leftovers.  Many of
-# them are Windows shell/runtime stores or shared vendor roots used by several
-# still-installed apps.  The Programs tab is intentionally conservative: an
-# item is shown as a removed app only when it is a user-owned, app-like folder
-# and it is not protected, not active and not matched to any installed program.
-_APPDATA_SKIP_NAMES = {
-    "microsoft", "windows", "packages", "package cache", "temp", "tmp", "temporary internet files",
-    "programs", "start menu", "templates", "sendto", "recent", "cookies", "history", "inetcache",
-    "inetcookies", "webcache", "crashdumps", "connecteddevicesplatform", "comms", "d3dscache",
-    "diagnostics", "credentials", "crypto", "protect", "network", "systemcertificates", "themes",
-    "explorer", "notifications", "tiledataLayer", "fontconfig", "speech", "inputpersonalization",
-    "nvidia", "nvidia corporation", "amd", "advanced micro devices", "intel", "google", "mozilla",
-    "apple computer", "apple", "adobe", "oracle", "java", "steam", "valve", "epicgameslauncher",
-    "epic games", "blizzard entertainment", "battle.net", "riot games", "obs-studio", "freecleaner",
-}
-_APPDATA_PROTECTED_TOKENS = {
-    "microsoft", "windows", "package", "packages", "system", "system32", "win32", "runtime", "driver",
-    "drivers", "shell", "explorer", "dwm", "edge", "webview", "defender", "security", "credential",
-    "credentials", "crypto", "protect", "certificates", "network", "notifications", "diagnostics",
-    "nvidia", "amd", "intel", "google", "mozilla", "adobe", "apple", "oracle", "java", "steam",
-    "valve", "epic", "blizzard", "battle", "riot", "obs", "freecleaner",
-}
-_APPDATA_ACTIVE_MARKER_NAMES = {
-    "update.exe", "squirrel.exe", "maintenanceservice.exe", "launcher.exe", "uninstall.exe", "unins000.exe",
-    "setup.exe", "install.exe", "python.exe", "node.exe", "java.exe",
-}
-_APPDATA_RESIDUE_MARKERS = {
-    "cache", "code cache", "gpucache", "logs", "log", "crashpad", "crashes", "blob_storage",
-    "indexeddb", "local storage", "session storage", "shadercache", "cachedata", "tmp", "temp",
-}
-_APPDATA_RESIDUE_FILE_EXTENSIONS = {".log", ".tmp", ".old", ".bak", ".cache", ".dmp", ".sqlite", ".db", ".json", ".ini", ".xml"}
-_APPDATA_SCAN_CHILD_LIMIT = 1200
-_PROGRAM_SIZE_SCAN_BUDGET_SECONDS = 12.0
-_PROGRAM_SIZE_SCAN_MAX_MISSING_ESTIMATES = 36
-_LEFTOVER_SIZE_SCAN_MAX_SECONDS = 0.28
-_LEFTOVER_SIZE_SCAN_MAX_ENTRIES = 1400
-
-
-def _program_tokens(*values: str) -> set[str]:
-    tokens: set[str] = set()
-    for value in values:
-        normalized = _program_norm(value)
-        if not normalized:
-            continue
-        compact = normalized.replace(" ", "")
-        if len(compact) >= 4 and compact not in _PROGRAM_TOKEN_STOP:
-            tokens.add(compact)
-        for token in normalized.split():
-            if len(token) >= 4 and token not in _PROGRAM_TOKEN_STOP:
-                tokens.add(token)
-    return tokens
-
-
-def _appdata_name_is_protected(name: str) -> bool:
-    raw = str(name or "").strip().lower()
-    normalized = _program_norm(raw)
-    compact = normalized.replace(" ", "")
-    if not normalized or raw in _APPDATA_SKIP_NAMES or normalized in _APPDATA_SKIP_NAMES or compact in _APPDATA_SKIP_NAMES:
-        return True
-    tokens = _program_tokens(name)
-    if tokens & _APPDATA_PROTECTED_TOKENS:
-        return True
-    # Microsoft.WindowsStore-style package names and system/vendor roots are
-    # shared by Windows or multiple apps; never auto-delete them as leftovers.
-    if raw.startswith(("microsoft.", "windows.", "nvidia", "amd", "intel", "google", "mozilla", "adobe", "apple")):
-        return True
-    if "windows" in compact or "microsoft" in compact:
-        return True
-    return False
-
-
-def _has_active_runtime_marker(path: str, cancel_event: Optional[threading.Event] = None, cache: Optional[dict[str, bool]] = None) -> bool:
-    """Return True when an AppData folder looks like an active app install.
-
-    Apps such as Discord, Spotify and launchers often live inside AppData.  If a
-    folder contains executable/runtime files, FreeCleaner must treat it as active
-    unless the app is positively known to be removed.  This is a guardrail for
-    the Programs tab cleanup button and the context-menu delete action.
-    """
-    if not path or not os.path.isdir(path):
-        return False
-    norm_path = SafeFS._norm_abs(path)
-    if cache is not None and norm_path in cache:
-        return cache[norm_path]
-    result = False
-    scanned = 0
-    try:
-        for root, dirs, files in os.walk(path):
-            if cancel_event is not None and cancel_event.is_set():
-                result = True
-                break
-            rel = os.path.relpath(root, path)
-            depth = 0 if rel == "." else rel.count(os.sep) + 1
-            if depth > 2:
-                dirs[:] = []
-                continue
-            safe_dirs = []
-            for dirname in dirs:
-                child_dir = os.path.join(root, dirname)
-                if SafeFS._is_reparse_point(child_dir):
-                    result = True
-                    break
-                safe_dirs.append(dirname)
-            dirs[:] = safe_dirs
-            if result:
-                break
-            for name in files:
-                scanned += 1
-                low = name.lower()
-                if low in _APPDATA_ACTIVE_MARKER_NAMES or low.endswith((".exe", ".msi", ".com", ".bat", ".cmd", ".ps1", ".dll")):
-                    result = True
-                    break
-                if scanned > 900:
-                    # Too many files to classify quickly and safely; treat as active/uncertain.
-                    result = True
-                    break
-            if result:
-                break
-    except Exception:
-        result = True
-    if cache is not None:
-        cache[norm_path] = result
-    return result
-
-def _has_residue_marker(path: str) -> bool:
-    if not path or not os.path.isdir(path):
-        return False
-    scanned = 0
-    has_residue_file = False
-    try:
-        with os.scandir(path) as it:
-            for entry in it:
-                scanned += 1
-                low = entry.name.strip().lower()
-                if low in _APPDATA_RESIDUE_MARKERS:
-                    return True
-                try:
-                    if entry.is_file(follow_symlinks=False) and os.path.splitext(low)[1] in _APPDATA_RESIDUE_FILE_EXTENSIONS:
-                        has_residue_file = True
-                except OSError:
-                    continue
-                if scanned >= 160:
-                    break
-    except Exception:
-        return False
-    return has_residue_file
-
-
-def _safe_removed_appdata_candidate(child: dict[str, Any], installed_programs: list[dict[str, Any]], cancel_event: Optional[threading.Event] = None, active_marker_cache: Optional[dict[str, bool]] = None) -> tuple[bool, str]:
-    path = str(child.get("path") or "")
-    name = str(child.get("name") or "")
-    if not path or not _safe_appdata_child(path):
-        return False, "outside_appdata"
-    if _appdata_name_is_protected(name):
-        return False, "protected_name"
-    if _has_active_runtime_marker(path, cancel_event, active_marker_cache):
-        return False, "active_runtime_marker"
-    if not _has_residue_marker(path):
-        return False, "no_residue_marker"
-    child_tokens = set(child.get("tokens") or set())
-    for program in installed_programs:
-        if _program_match_score(program, child) >= 8:
-            return False, "matches_installed_program"
-        installed_tokens = set(program.get("tokens") or set())
-        # If a folder name matches a publisher/product token from an installed
-        # app, treat it as shared app data, not a removed application.
-        if child_tokens and installed_tokens and child_tokens <= installed_tokens:
-            return False, "shared_installed_tokens"
-    return True, "safe_removed_candidate"
-
-
 def _path_drive(path: str) -> str:
     try:
         drive, _tail = os.path.splitdrive(os.path.abspath(path or ""))
@@ -1430,91 +1251,6 @@ def _expand_win_path(path: str) -> str:
     return os.path.expandvars(str(path or "").strip().strip('"'))
 
 
-def _extract_exe_from_command(value: str) -> str:
-    raw = str(value or "").strip()
-    if not raw:
-        return ""
-    raw = raw.replace("/I{", "{").replace("/X{", "{")
-    if raw.startswith('"'):
-        end = raw.find('"', 1)
-        candidate = raw[1:end] if end > 1 else raw.strip('"')
-    else:
-        match = re.search(r"[A-Za-z]:\\[^\n\r\t]*?\.exe", raw, flags=re.IGNORECASE)
-        candidate = match.group(0) if match else raw.split()[0]
-    candidate = _expand_win_path(candidate.split(",")[0])
-    if candidate.lower().endswith(".exe") and os.path.isfile(candidate):
-        return candidate
-    return ""
-
-
-def _find_exe_in_install_dir(path: str, display_name: str = "") -> str:
-    folder = _expand_win_path(path)
-    if not folder or not os.path.isdir(folder):
-        return ""
-    preferred_tokens = _program_tokens(display_name, os.path.basename(folder))
-    try:
-        candidates: list[str] = []
-        with os.scandir(folder) as it:
-            for entry in it:
-                try:
-                    if entry.is_file(follow_symlinks=False) and entry.name.lower().endswith(".exe"):
-                        candidates.append(entry.path)
-                except OSError:
-                    continue
-        if not candidates:
-            return ""
-        def score(p: str) -> tuple[int, int, str]:
-            name = os.path.splitext(os.path.basename(p))[0]
-            tokens = _program_tokens(name)
-            hit = len(preferred_tokens & tokens)
-            low = name.lower()
-            bad = 1 if any(x in low for x in ("unins", "setup", "update", "helper", "crash", "report")) else 0
-            return (-hit, bad, name.lower())
-        candidates.sort(key=score)
-        return candidates[0]
-    except Exception:
-        return ""
-
-
-def _appdata_roots() -> list[str]:
-    roots: list[str] = []
-    for env_name in ("APPDATA", "LOCALAPPDATA"):
-        value = os.environ.get(env_name)
-        if value and os.path.isdir(value):
-            roots.append(value)
-    user_profile = os.environ.get("USERPROFILE") or os.path.expanduser("~")
-    locallow = os.path.join(user_profile, "AppData", "LocalLow") if user_profile else ""
-    if locallow and os.path.isdir(locallow):
-        roots.append(locallow)
-    unique: list[str] = []
-    seen: set[str] = set()
-    for path in roots:
-        norm = os.path.normcase(os.path.abspath(path))
-        if norm not in seen:
-            seen.add(norm)
-            unique.append(path)
-    return unique
-
-
-def _safe_appdata_child(path: str) -> bool:
-    if not path:
-        return False
-    try:
-        abs_path = os.path.abspath(path)
-        if SafeFS._is_reparse_point(abs_path):
-            return False
-        for root in _appdata_roots():
-            root_abs = os.path.abspath(root)
-            try:
-                if os.path.commonpath([root_abs, abs_path]) == root_abs and os.path.normcase(root_abs) != os.path.normcase(abs_path):
-                    return True
-            except Exception:
-                continue
-    except Exception:
-        return False
-    return False
-
-
 def _read_reg_value(key: Any, name: str, default: Any = "") -> Any:
     try:
         return winreg.QueryValueEx(key, name)[0]
@@ -1522,7 +1258,7 @@ def _read_reg_value(key: Any, name: str, default: Any = "") -> Any:
         return default
 
 
-def _iter_installed_programs_from_registry() -> list[dict[str, Any]]:
+def scan_program_inventory() -> list[dict[str, Any]]:
     if not IS_WINDOWS or winreg is None:
         return []
     roots = [
@@ -1548,25 +1284,18 @@ def _iter_installed_programs_from_registry() -> list[dict[str, Any]]:
                     name = str(_read_reg_value(sub, "DisplayName", "") or "").strip()
                     if not name:
                         continue
-                    if int(_read_reg_value(sub, "SystemComponent", 0) or 0) == 1:
+                    if str(_read_reg_value(sub, "SystemComponent", 0)).strip() == "1":
                         continue
                     release_type = str(_read_reg_value(sub, "ReleaseType", "") or "").lower()
                     if release_type in {"security update", "update rollup", "hotfix"}:
                         continue
                     publisher = str(_read_reg_value(sub, "Publisher", "") or "").strip()
                     install_location = _expand_win_path(str(_read_reg_value(sub, "InstallLocation", "") or ""))
-                    display_icon = str(_read_reg_value(sub, "DisplayIcon", "") or "")
-                    uninstall = str(_read_reg_value(sub, "UninstallString", "") or "")
                     estimated = _read_reg_value(sub, "EstimatedSize", 0) or 0
                     try:
                         estimated_bytes = max(0, int(estimated)) * 1024
                     except Exception:
                         estimated_bytes = 0
-                    exe_path = _extract_exe_from_command(display_icon) or _extract_exe_from_command(uninstall)
-                    if not exe_path and install_location:
-                        exe_path = _find_exe_in_install_dir(install_location, name)
-                    if install_location and not os.path.isdir(install_location):
-                        install_location = os.path.dirname(exe_path) if exe_path else install_location
                     key = _program_norm(name + " " + (publisher or ""))
                     if not key:
                         continue
@@ -1574,10 +1303,8 @@ def _iter_installed_programs_from_registry() -> list[dict[str, Any]]:
                     record = {
                         "name": name,
                         "publisher": publisher,
-                        "install_path": install_location if install_location and os.path.exists(install_location) else "",
-                        "exe_path": exe_path if exe_path and os.path.isfile(exe_path) else "",
+                        "install_path": install_location if os.path.isabs(install_location) else "",
                         "estimated_size": estimated_bytes,
-                        "tokens": _program_tokens(name, publisher, os.path.basename(install_location or "")),
                     }
                     if existing:
                         if not existing.get("install_path") and record.get("install_path"):
@@ -1596,264 +1323,7 @@ def _iter_installed_programs_from_registry() -> list[dict[str, Any]]:
                 base.Close()
             except Exception:
                 pass
-    return list(by_key.values())
-
-
-def _scan_appdata_children(cancel_event: Optional[threading.Event] = None) -> list[dict[str, Any]]:
-    children: list[dict[str, Any]] = []
-    skipped_over_limit = 0
-    for root in _appdata_roots():
-        if cancel_event is not None and cancel_event.is_set():
-            break
-        try:
-            with os.scandir(root) as it:
-                for entry in it:
-                    if cancel_event is not None and cancel_event.is_set():
-                        break
-                    if len(children) >= _APPDATA_SCAN_CHILD_LIMIT:
-                        skipped_over_limit += 1
-                        continue
-                    try:
-                        if not entry.is_dir(follow_symlinks=False):
-                            continue
-                        name = entry.name.strip()
-                        if not name or _appdata_name_is_protected(name):
-                            continue
-                        if SafeFS._entry_is_reparse_point(entry):
-                            continue
-                        tokens = _program_tokens(name)
-                        if not tokens:
-                            continue
-                        children.append({
-                            "name": name,
-                            "path": entry.path,
-                            "root": root,
-                            "tokens": tokens,
-                        })
-                    except OSError:
-                        continue
-        except OSError:
-            continue
-    if skipped_over_limit:
-        log_qa_event("program_appdata_scan_limit_reached", limit=_APPDATA_SCAN_CHILD_LIMIT, skipped=skipped_over_limit)
-    return children
-
-
-def _program_match_score(program: dict[str, Any], child: dict[str, Any]) -> int:
-    ptokens = set(program.get("tokens") or set())
-    ctokens = set(child.get("tokens") or set())
-    if not ptokens or not ctokens:
-        return 0
-    score = len(ptokens & ctokens) * 10
-    pname = _program_norm(str(program.get("name") or "")).replace(" ", "")
-    cname = _program_norm(str(child.get("name") or "")).replace(" ", "")
-    if pname and cname and (pname in cname or cname in pname):
-        score += 18
-    return score
-
-
-def scan_program_inventory(cancel_event: Optional[threading.Event] = None) -> list[dict[str, Any]]:
-    started_at = time.monotonic()
-    size_deadline = started_at + _PROGRAM_SIZE_SCAN_BUDGET_SECONDS
-    installed = _iter_installed_programs_from_registry()
-    app_children = _scan_appdata_children(cancel_event)
-    matched_child_indexes: set[int] = set()
-    program_leftovers: dict[int, list[dict[str, Any]]] = {idx: [] for idx in range(len(installed))}
-
-    token_index: dict[str, set[int]] = {}
-    for pidx, program in enumerate(installed):
-        for token in set(program.get("tokens") or set()):
-            token_index.setdefault(str(token), set()).add(pidx)
-
-    # Avoid an O(installed * AppData) scan on machines with hundreds of apps.
-    # Most good matches share at least one normalized token, so we only score
-    # candidate programs from the token index.  A full registry/AppData cross
-    # product made the Programs tab slow on large Windows profiles.
-    for cidx, child in enumerate(app_children):
-        ctokens = set(child.get("tokens") or set())
-        candidate_indexes: set[int] = set()
-        for token in ctokens:
-            candidate_indexes.update(token_index.get(str(token), set()))
-        best_idx = -1
-        best_score = 0
-        for pidx in candidate_indexes:
-            score = _program_match_score(installed[pidx], child)
-            if score > best_score:
-                best_idx = pidx
-                best_score = score
-        if best_idx >= 0 and best_score >= 10:
-            program_leftovers.setdefault(best_idx, []).append(child)
-            matched_child_indexes.add(cidx)
-
-    entries: list[dict[str, Any]] = []
-    measured_missing_install_sizes = 0
-    skipped_size_budget = 0
-    for pidx, program in enumerate(installed):
-        if cancel_event is not None and cancel_event.is_set():
-            break
-        leftovers = program_leftovers.get(pidx, [])
-        leftover_paths = [str(x.get("path") or "") for x in leftovers if x.get("path")]
-        install_path = str(program.get("install_path") or "")
-        install_size = int(program.get("estimated_size") or 0)
-        if not install_size and install_path and os.path.isdir(install_path):
-            if time.monotonic() < size_deadline and measured_missing_install_sizes < _PROGRAM_SIZE_SCAN_MAX_MISSING_ESTIMATES:
-                measured_missing_install_sizes += 1
-                install_size = SafeFS.fast_size_limited(install_path, cancel_event, max_seconds=0.18, max_entries=900)
-            else:
-                skipped_size_budget += 1
-        leftover_size = 0
-        if leftover_paths:
-            if time.monotonic() < size_deadline:
-                leftover_size = SafeFS.fast_size_many_limited(leftover_paths, cancel_event, max_seconds=_LEFTOVER_SIZE_SCAN_MAX_SECONDS, max_entries=_LEFTOVER_SIZE_SCAN_MAX_ENTRIES)
-            else:
-                skipped_size_budget += len(leftover_paths)
-        leftover_drives = sorted({_path_drive(p) for p in leftover_paths if p})
-        entries.append({
-            "status": "installed",
-            "name": str(program.get("name") or ""),
-            "publisher": str(program.get("publisher") or ""),
-            "install_path": install_path,
-            "exe_path": str(program.get("exe_path") or ""),
-            "install_drive": _path_drive(install_path) if install_path else "—",
-            "install_size": install_size,
-            "leftover_paths": leftover_paths,
-            "leftover_drive": ", ".join(leftover_drives) if leftover_drives else "—",
-            "leftover_size": leftover_size,
-            "cleanup_allowed": False,
-            "safety_reason": "installed_program",
-        })
-
-    skipped_counts: dict[str, int] = {}
-    skipped_samples: list[dict[str, str]] = []
-    active_marker_cache: dict[str, bool] = {}
-    removed_candidates = 0
-    for cidx, child in enumerate(app_children):
-        if cidx in matched_child_indexes:
-            continue
-        if cancel_event is not None and cancel_event.is_set():
-            break
-        safe_candidate, safety_reason = _safe_removed_appdata_candidate(child, installed, cancel_event, active_marker_cache)
-        if not safe_candidate:
-            skipped_counts[safety_reason] = skipped_counts.get(safety_reason, 0) + 1
-            if len(skipped_samples) < 8:
-                skipped_samples.append({
-                    "name": str(child.get("name") or ""),
-                    "path": str(child.get("path") or ""),
-                    "reason": safety_reason,
-                })
-            continue
-        path = str(child.get("path") or "")
-        size = 0
-        if path:
-            if time.monotonic() < size_deadline:
-                size = SafeFS.fast_size_limited(path, cancel_event, max_seconds=_LEFTOVER_SIZE_SCAN_MAX_SECONDS, max_entries=_LEFTOVER_SIZE_SCAN_MAX_ENTRIES)
-            else:
-                skipped_size_budget += 1
-        removed_candidates += 1
-        entries.append({
-            "status": "removed",
-            "name": str(child.get("name") or ""),
-            "publisher": "",
-            "install_path": "",
-            "exe_path": "",
-            "install_drive": "removed",
-            "install_size": 0,
-            "leftover_paths": [path] if path else [],
-            "leftover_drive": _path_drive(path),
-            "leftover_size": size,
-            "cleanup_allowed": True,
-            "safety_reason": safety_reason,
-        })
-    if skipped_counts:
-        log_qa_event("program_leftover_candidates_skipped_summary", counts=skipped_counts, samples=skipped_samples)
-    if skipped_size_budget:
-        log_qa_event("program_size_scan_budget_used", skipped=skipped_size_budget, measured_missing_install_sizes=measured_missing_install_sizes)
-    log_qa_event(
-        "program_inventory_scan_finished",
-        installed=len(installed),
-        appdata_children=len(app_children),
-        removed_candidates=removed_candidates,
-        seconds=round(time.monotonic() - started_at, 2),
-    )
-
-    entries.sort(key=lambda item: (0 if item.get("status") == "removed" else 1, str(item.get("name") or "").lower()))
-    return entries
-
-
-def _appdata_tree_has_reparse_point(path: str, cancel_event: Optional[threading.Event] = None, max_entries: int = 2400) -> bool:
-    if not path or not os.path.isdir(path):
-        return False
-    scanned = 0
-    try:
-        for root, dirs, files in os.walk(path):
-            if cancel_event is not None and cancel_event.is_set():
-                return True
-            scanned += len(dirs) + len(files)
-            if scanned > max_entries:
-                return True
-            if SafeFS._is_reparse_point(root):
-                return True
-            safe_dirs = []
-            for dirname in dirs:
-                child = os.path.join(root, dirname)
-                if SafeFS._is_reparse_point(child):
-                    return True
-                safe_dirs.append(dirname)
-            dirs[:] = safe_dirs
-    except Exception:
-        return True
-    return False
-
-def delete_program_leftover_paths(paths: list[str], cancel_event: Optional[threading.Event] = None) -> dict[str, int]:
-    result = {"removed_bytes": 0, "removed_items": 0, "errors": 0}
-    unique: list[str] = []
-    seen: set[str] = set()
-    for path in paths:
-        if not path:
-            continue
-        try:
-            abs_path = os.path.abspath(path)
-        except Exception:
-            continue
-        norm = os.path.normcase(abs_path)
-        if norm in seen:
-            continue
-        seen.add(norm)
-        unique.append(abs_path)
-    for path in unique:
-        if cancel_event is not None and cancel_event.is_set():
-            break
-        if not os.path.exists(path):
-            continue
-        if (
-            not _safe_appdata_child(path)
-            or _appdata_name_is_protected(os.path.basename(path))
-            or _has_active_runtime_marker(path, cancel_event)
-            or _appdata_tree_has_reparse_point(path, cancel_event)
-        ):
-            log_security(f"blocked unsafe program leftover delete: {path}", level="WARNING")
-            result["errors"] += 1
-            continue
-        try:
-            size = SafeFS.fast_size_limited(path, cancel_event, max_seconds=0.6, max_entries=3200)
-            if os.path.isdir(path):
-                def onerror(func, p, _exc):
-                    try:
-                        SafeFS._clear_attributes(p, is_dir=os.path.isdir(p))
-                        func(p)
-                    except Exception:
-                        pass
-                shutil.rmtree(path, onerror=onerror)
-            else:
-                SafeFS._clear_attributes(path, is_dir=False)
-                os.remove(path)
-            result["removed_bytes"] += max(0, int(size or 0))
-            result["removed_items"] += 1
-            log_action(f"program leftover removed: {path}")
-        except Exception as exc:
-            result["errors"] += 1
-            log_error(f"program leftover delete failed: {path}: {exc}")
-    return result
+    return sorted(by_key.values(), key=lambda item: item["name"].casefold())
 
 
 def _format_eta(seconds: object) -> str:
@@ -2167,13 +1637,9 @@ class FreeCleanerQt(QMainWindow):
         self._status_sync_token = 0
         self._status_sync_worker_active = False
         self._status_applied_cache: Dict[str, Optional[bool]] = {}
-        self._active_power_scheme_cache: Optional[str] = None
-        self._active_power_scheme_guid_cache: Optional[str] = None
-        self._dynamic_tick_cache: Optional[bool] = None
         self._cleaning_keys: List[str] = []
         self._status_sync_pending = False
         self._last_status_sync_started_at = 0.0
-        self._powercfg_value_cache: Dict[Tuple[str, str], Optional[int]] = {}
         self._last_ui_heartbeat_monotonic = time.monotonic()
         self._last_ui_heartbeat_logged = 0.0
         self._ui_watchdog_stop = threading.Event()
@@ -2188,13 +1654,10 @@ class FreeCleanerQt(QMainWindow):
         self.program_entries: List[Dict[str, Any]] = []
         self._program_scan_running = False
         self._program_scan_started = False
-        self._program_cleanup_running = False
         self.apply_runtime_config_flags()
         self.programs_bridge = ProgramsBridge(self)
         self.programs_bridge.scan_finished.connect(self.on_program_scan_ready, Qt.QueuedConnection)
         self.programs_bridge.scan_failed.connect(self.on_program_scan_failed, Qt.QueuedConnection)
-        self.programs_bridge.cleanup_finished.connect(self.on_program_cleanup_finished, Qt.QueuedConnection)
-        self.programs_bridge.cleanup_failed.connect(self.on_program_cleanup_failed, Qt.QueuedConnection)
         self.worker_bridge = WorkerBridge(self)
         self.worker_bridge.toggle_progress.connect(self.on_toggle_progress, Qt.QueuedConnection)
         self.worker_bridge.toggle_finished.connect(self.on_toggle_finished, Qt.QueuedConnection)
@@ -2244,7 +1707,7 @@ class FreeCleanerQt(QMainWindow):
         # window is visible.  This keeps splash startup clean and avoids bursts
         # of hidden helper processes during UI construction.
         if self._auto_status_sync_enabled:
-            QTimer.singleShot(1500, lambda: self.defer_status_sync(0))
+            QTimer.singleShot(1500, self, lambda: self.defer_status_sync(0))
         else:
             log_qa_event("startup_auto_status_sync_disabled")
         log_startup("FreeCleanerQt.__init__ complete")
@@ -2621,7 +2084,7 @@ class FreeCleanerQt(QMainWindow):
         self.home_diag_metric = self.home_tile(self.tr("home_tile_diagnostics_title"), self.tr("home_tile_diagnostics_value"), self.tr("home_tile_diagnostics_action"), lambda: self.set_page(4))
         for idx, tile in enumerate((self.home_selected_metric, self.home_optimizer_metric, self.home_backup_metric, self.home_diag_metric)):
             grid.addWidget(tile, idx // 2, idx % 2)
-            QTimer.singleShot(80 + idx * 45, lambda w=tile: UiFx.fade_in(w, 160))
+            QTimer.singleShot(80 + idx * 45, tile, lambda w=tile: UiFx.fade_in(w, 160))
         parent.addLayout(grid)
 
         notice = QFrame()
@@ -2836,11 +2299,6 @@ class FreeCleanerQt(QMainWindow):
         self.program_scan_btn.setObjectName("PrimaryButton")
         self.program_scan_btn.clicked.connect(self.start_program_scan)
         top.addWidget(self.program_scan_btn)
-        self.program_clean_removed_btn = QPushButton(self.tr("programs_clean_removed"))
-        self.program_clean_removed_btn.setObjectName("DangerButton")
-        self.program_clean_removed_btn.setEnabled(False)
-        self.program_clean_removed_btn.clicked.connect(self.clean_removed_program_leftovers)
-        top.addWidget(self.program_clean_removed_btn)
         top.addStretch(1)
         self.program_summary = QLabel(self.tr("programs_summary_empty"))
         self.program_summary.setObjectName("Muted")
@@ -2857,16 +2315,15 @@ class FreeCleanerQt(QMainWindow):
         layout.addWidget(self.program_search)
 
         self.program_tree = QTreeWidget()
-        self.program_tree.setColumnCount(7)
+        self.program_tree.setColumnCount(5)
         self.program_tree.setHeaderLabels([
             self.tr("programs_col_name"),
-            self.tr("programs_col_status"),
+            self.tr("programs_col_publisher"),
             self.tr("programs_col_install_disk"),
-            self.tr("programs_col_install_size"),
-            self.tr("programs_col_leftover_disk"),
-            self.tr("programs_col_leftover_size"),
+            self.tr("programs_col_estimated_size"),
             self.tr("programs_col_location"),
         ])
+        self.program_tree.setUniformRowHeights(True)
         self.program_tree.setAlternatingRowColors(True)
         self.program_tree.setRootIsDecorated(False)
         self.program_tree.setSortingEnabled(True)
@@ -2878,59 +2335,17 @@ class FreeCleanerQt(QMainWindow):
         layout.addWidget(self.program_tree, 1)
         parent.addWidget(panel, 1)
 
-    def _program_icon(self, removed: bool = False) -> QIcon:
-        pix = QPixmap(20, 20)
-        pix.fill(Qt.transparent)
-        painter = QPainter(pix)
-        painter.setRenderHint(QPainter.Antialiasing)
-        if removed:
-            painter.setBrush(QColor("#3A1717"))
-            painter.setPen(QPen(QColor("#C65B5B"), 2))
-            painter.drawEllipse(3, 3, 14, 14)
-            painter.setPen(QPen(QColor("#E07A7A"), 2))
-            painter.drawLine(7, 7, 13, 13)
-            painter.drawLine(13, 7, 7, 13)
-        else:
-            painter.setBrush(QColor("#1D2A12"))
-            painter.setPen(QPen(QColor("#76B900"), 2))
-            painter.drawRoundedRect(3, 4, 14, 12, 2, 2)
-            painter.drawLine(6, 8, 14, 8)
-        painter.end()
-        return QIcon(pix)
-
-    def _context_icon(self, kind: str) -> QIcon:
-        pix = QPixmap(18, 18)
-        pix.fill(Qt.transparent)
-        painter = QPainter(pix)
-        painter.setRenderHint(QPainter.Antialiasing)
-        if kind == "run":
-            painter.setPen(QPen(QColor("#76B900"), 2))
-            painter.setBrush(QColor("#76B900"))
-            painter.drawPolygon([pix.rect().center() + QPoint(-3, -6), pix.rect().center() + QPoint(-3, 6), pix.rect().center() + QPoint(6, 0)])
-        elif kind == "folder":
-            painter.setPen(QPen(QColor("#D8B45A"), 2))
-            painter.setBrush(QColor("#4A3715"))
-            painter.drawRoundedRect(2, 5, 14, 10, 2, 2)
-            painter.drawLine(3, 5, 7, 3)
-        elif kind == "delete":
-            painter.setPen(QPen(QColor("#B95A5A"), 2))
-            painter.drawLine(5, 5, 13, 13)
-            painter.drawLine(13, 5, 5, 13)
-        painter.end()
-        return QIcon(pix)
-
     def start_program_scan(self) -> None:
         if getattr(self, "_program_scan_running", False):
             return
         self._program_scan_started = True
         self._program_scan_running = True
         self.program_scan_btn.setEnabled(False)
-        self.program_clean_removed_btn.setEnabled(False)
         self.program_summary.setText(self.tr("programs_summary_scanning"))
         self.program_tree.clear()
         def worker() -> None:
             try:
-                entries = scan_program_inventory(threading.Event())
+                entries = scan_program_inventory()
                 self.programs_bridge.scan_finished.emit(entries)
             except Exception as exc:
                 import traceback
@@ -2947,10 +2362,7 @@ class FreeCleanerQt(QMainWindow):
         except Exception:
             self.program_entries = []
         self.render_program_entries()
-        removed_count = sum(1 for e in self.program_entries if e.get("status") == "removed")
-        leftover_total = sum(int(e.get("leftover_size") or 0) for e in self.program_entries)
-        self.program_summary.setText(self.trf("programs_summary_fmt", count=len(self.program_entries), removed=removed_count, size=_format_bytes(leftover_total)))
-        self.program_clean_removed_btn.setEnabled(removed_count > 0)
+        self.program_summary.setText(self.trf("programs_inventory_count", count=len(self.program_entries)))
         self.show_toast(self.tr("programs_scan_done"), "success")
 
     def on_program_scan_failed(self, error: str) -> None:
@@ -2963,30 +2375,22 @@ class FreeCleanerQt(QMainWindow):
         self.program_tree.setSortingEnabled(False)
         self.program_tree.clear()
         for entry in self.program_entries:
-            removed = entry.get("status") == "removed"
-            status = self.tr("programs_status_removed") if removed else self.tr("programs_status_installed")
-            location = self.tr("programs_install_location_removed") if removed else (entry.get("install_path") or self.tr("programs_unknown"))
-            if removed and entry.get("leftover_paths"):
-                location = str((entry.get("leftover_paths") or [""])[0])
+            location = str(entry.get("install_path") or "")
+            size = int(entry.get("estimated_size") or 0)
             item = QTreeWidgetItem([
                 str(entry.get("name") or self.tr("programs_unknown")),
-                status,
-                self.tr("programs_install_location_removed") if removed else str(entry.get("install_drive") or "—"),
-                _format_bytes(entry.get("install_size") or 0) if not removed else "—",
-                str(entry.get("leftover_drive") or "—"),
-                _format_bytes(entry.get("leftover_size") or 0),
-                location,
+                str(entry.get("publisher") or "—"),
+                _path_drive(location) if location else "—",
+                _format_bytes(size) if size else "—",
+                location or "—",
             ])
-            item.setIcon(0, self._program_icon(removed))
             item.setData(0, Qt.UserRole, entry)
-            if removed:
-                item.setForeground(1, QColor("#FCA5A5"))
             self.program_tree.addTopLevelItem(item)
         if self.program_tree.topLevelItemCount() <= 550:
             for col in range(self.program_tree.columnCount()):
                 self.program_tree.resizeColumnToContents(col)
         self.program_tree.setSortingEnabled(True)
-        self.program_tree.sortItems(1, Qt.DescendingOrder)
+        self.program_tree.sortItems(0, Qt.AscendingOrder)
         self.filter_program_rows()
 
     def filter_program_rows(self) -> None:
@@ -2998,13 +2402,6 @@ class FreeCleanerQt(QMainWindow):
             hay = _program_norm(" ".join(item.text(col) for col in range(item.columnCount())))
             item.setHidden(bool(query and query not in hay))
 
-    def current_program_entry(self) -> Dict[str, Any]:
-        item = self.program_tree.currentItem() if hasattr(self, "program_tree") else None
-        if not item:
-            return {}
-        data = item.data(0, Qt.UserRole)
-        return data if isinstance(data, dict) else {}
-
     def show_program_context_menu(self, pos) -> None:
         item = self.program_tree.itemAt(pos)
         if not item:
@@ -3014,44 +2411,14 @@ class FreeCleanerQt(QMainWindow):
         if not isinstance(entry, dict):
             return
         menu = QMenu(self)
-        run_action = QAction(self._context_icon("run"), self.tr("programs_open_run"), menu)
-        run_action.setEnabled(bool(entry.get("exe_path")) and entry.get("status") != "removed")
-        run_action.triggered.connect(lambda: self.open_or_run_program(entry))
-        menu.addAction(run_action)
-        loc_action = QAction(self._context_icon("folder"), self.tr("programs_open_location"), menu)
+        loc_action = menu.addAction(self.tr("programs_open_location"))
+        loc_action.setEnabled(bool(entry.get("install_path")))
         loc_action.triggered.connect(lambda: self.open_program_location(entry))
-        menu.addAction(loc_action)
-        menu.addSeparator()
-        del_action = QAction(self._context_icon("delete"), self.tr("programs_delete_leftovers"), menu)
-        del_action.setEnabled(bool(entry.get("leftover_paths")) and bool(entry.get("cleanup_allowed")))
-        del_action.triggered.connect(lambda: self.delete_selected_program_leftovers(entry))
-        menu.addAction(del_action)
         menu.exec(self.program_tree.viewport().mapToGlobal(pos))
 
-    def open_or_run_program(self, entry: Dict[str, Any]) -> None:
-        path = str(entry.get("exe_path") or "")
-        if not path or not os.path.isfile(path):
-            self.open_program_location(entry)
-            return
-        try:
-            if IS_WINDOWS:
-                os.startfile(path)  # type: ignore[attr-defined]
-            else:
-                webbrowser.open(path)
-            log_action(f"program launched: {path}")
-        except Exception as exc:
-            QMessageBox.warning(self, "FreeCleaner", self.trf("programs_open_failed", error=str(exc)))
-
     def open_program_location(self, entry: Dict[str, Any]) -> None:
-        paths = list(entry.get("leftover_paths") or [])
-        path = ""
-        if entry.get("status") == "removed" and paths:
-            path = str(paths[0])
-        else:
-            path = str(entry.get("install_path") or "") or (str(paths[0]) if paths else "")
-        if path and os.path.isfile(path):
-            path = os.path.dirname(path)
-        if not path or not os.path.exists(path):
+        path = str(entry.get("install_path") or "")
+        if not os.path.isabs(path) or not os.path.isdir(path):
             QMessageBox.information(self, "FreeCleaner", self.tr("programs_no_location"))
             return
         try:
@@ -3062,67 +2429,6 @@ class FreeCleanerQt(QMainWindow):
             log_action(f"program location opened: {path}")
         except Exception as exc:
             QMessageBox.warning(self, "FreeCleaner", self.trf("programs_open_failed", error=str(exc)))
-
-    def delete_selected_program_leftovers(self, entry: Optional[Dict[str, Any]] = None) -> None:
-        entry = entry or self.current_program_entry()
-        if not entry.get("cleanup_allowed"):
-            QMessageBox.information(self, "FreeCleaner", self.tr("programs_no_leftovers"))
-            return
-        paths = [str(p) for p in (entry.get("leftover_paths") or []) if p]
-        if not paths:
-            QMessageBox.information(self, "FreeCleaner", self.tr("programs_no_leftovers"))
-            return
-        name = str(entry.get("name") or self.tr("programs_unknown"))
-        text = self.trf("programs_delete_selected_confirm", name=name, count=len(paths), size=_format_bytes(entry.get("leftover_size") or 0))
-        if QMessageBox.question(self, self.tr("programs_confirm_title"), text) != QMessageBox.Yes:
-            return
-        self._run_program_cleanup(paths)
-
-    def clean_removed_program_leftovers(self) -> None:
-        removed = [e for e in self.program_entries if e.get("status") == "removed" and e.get("leftover_paths") and e.get("cleanup_allowed")]
-        if not removed:
-            QMessageBox.information(self, "FreeCleaner", self.tr("programs_no_leftovers"))
-            return
-        paths: list[str] = []
-        total = 0
-        for entry in removed:
-            paths.extend([str(p) for p in (entry.get("leftover_paths") or []) if p])
-            total += int(entry.get("leftover_size") or 0)
-        text = self.trf("programs_delete_removed_all_confirm", count=len(removed), size=_format_bytes(total))
-        if QMessageBox.question(self, self.tr("programs_confirm_title"), text) != QMessageBox.Yes:
-            return
-        self._run_program_cleanup(paths)
-
-    def _run_program_cleanup(self, paths: List[str]) -> None:
-        if getattr(self, "_program_cleanup_running", False):
-            return
-        self._program_cleanup_running = True
-        self.program_clean_removed_btn.setEnabled(False)
-        self.program_scan_btn.setEnabled(False)
-        self.program_summary.setText(self.tr("programs_cleanup_running"))
-        def worker() -> None:
-            try:
-                result = delete_program_leftover_paths(paths, threading.Event())
-                self.programs_bridge.cleanup_finished.emit(result)
-            except Exception as exc:
-                import traceback
-                detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-                log_error(detail)
-                self.programs_bridge.cleanup_failed.emit(str(exc))
-        threading.Thread(target=worker, name="FreeCleanerProgramLeftoverCleanup", daemon=True).start()
-
-    def on_program_cleanup_finished(self, result: object) -> None:
-        self._program_cleanup_running = False
-        self.program_scan_btn.setEnabled(True)
-        data = result if isinstance(result, dict) else {}
-        self.show_toast(self.trf("programs_deleted_fmt", count=int(data.get("removed_items") or 0), size=_format_bytes(data.get("removed_bytes") or 0)), "success" if not data.get("errors") else "warning")
-        self.start_program_scan()
-
-    def on_program_cleanup_failed(self, error: str) -> None:
-        self._program_cleanup_running = False
-        self.program_scan_btn.setEnabled(True)
-        self.program_clean_removed_btn.setEnabled(True)
-        QMessageBox.warning(self, "FreeCleaner", self.trf("programs_delete_failed", error=error))
 
     def build_settings_page(self, parent: QVBoxLayout) -> None:
         tabs = QTabWidget()
@@ -3206,13 +2512,6 @@ class FreeCleanerQt(QMainWindow):
             self.tr("settings_safety_section_title"),
             self.tr("settings_safety_section_desc")
         ))
-        self.confirm_heavy_switch = self.settings_toggle_card(
-            safety_layout,
-            self.tr("settings_confirm_heavy_title"),
-            self.tr("settings_confirm_heavy_desc"),
-            "confirm_heavy_actions",
-            True,
-        )
         admin_panel = QFrame()
         admin_panel.setObjectName("SettingsSection")
         al = QHBoxLayout(admin_panel)
@@ -3522,8 +2821,9 @@ class FreeCleanerQt(QMainWindow):
         foot.setObjectName("Panel")
         layout = QVBoxLayout(foot)
         layout.setContentsMargins(14, 12, 14, 12)
-        self.result_label = QLabel(self.tr("freed_zero") if self.tr("freed_zero") != "freed_zero" else "Звільнено: 0.00 MB")
-        self.result_label.setStyleSheet("font-size: 18px; font-weight: 800;")
+        self.result_label = QLabel(self.trf("estimated_selection", size=self.human_mb(0)))
+        self.result_label.setStyleSheet("font-size: 16px; font-weight: 700;")
+        self.result_label.setWordWrap(True)
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
@@ -3535,16 +2835,20 @@ class FreeCleanerQt(QMainWindow):
         layout.addWidget(self.result_label)
         layout.addWidget(self.progress)
         actions = QHBoxLayout()
-        self.run_btn = QPushButton(self.tr("analyze_clean"))
+        self.run_btn = QPushButton(self.tr("clean_selected"))
         self.run_btn.setObjectName("PrimaryButton")
         self.run_btn.clicked.connect(self.start_clean)
-        self.scan_btn = QPushButton(self.tr("analyze_only") if self.tr("analyze_only") != "analyze_only" else "Лише аналіз")
+        self.scan_btn = QPushButton(self.tr("analyze_only"))
         self.scan_btn.clicked.connect(self.start_analysis)
         self.reset_btn = QPushButton(self.tr("reset_all"))
         self.reset_btn.clicked.connect(self.clear_selection)
         actions.addWidget(self.run_btn, 2)
         actions.addWidget(self.scan_btn, 1)
         actions.addWidget(self.reset_btn, 1)
+        self.cancel_cleaner_btn = QPushButton(self.tr("stop_cleaner_action"))
+        self.cancel_cleaner_btn.clicked.connect(self.request_cleaner_stop)
+        self.cancel_cleaner_btn.hide()
+        actions.addWidget(self.cancel_cleaner_btn, 1)
         layout.addLayout(actions)
         parent.addWidget(foot)
 
@@ -3650,14 +2954,14 @@ class FreeCleanerQt(QMainWindow):
         for index, path in enumerate(PathFinder.existing(PathFinder.get_system_temp_paths())):
             self.add_task("clean_basic", CleanerTask(
                 key=f"sys_temp_{index}", title_key="task.system_temp.title", desc_key="task.system_temp.desc",
-                path=path, paths=[path], category="system", default=self.is_admin, state=sys_state, requires_admin=True, fmt={"path": path}, control="checkbox",
+                path=path, paths=[path], category="system", default=False, state=sys_state, requires_admin=True, fmt={"path": path}, control="checkbox",
             ))
 
         deep_keys = {
-            "prefetch", "update_cache_files", "delivery_opt_programdata", "delivery_opt_networkservice", "wer_system",
+            "delivery_opt_programdata", "delivery_opt_networkservice", "wer_system",
             "windows_logs_cbs", "windows_logs_dism", "windows_logs_mosetup", "windows_logs_waasmedic",
             "windows_setupcln_logs", "windows_wmi_diagtrack_logs", "windows_panther_logs",
-            "windows_minidump", "windows_memory_dump", "windows_old",
+            "windows_minidump", "windows_memory_dump",
         }
         for key, tkey, dkey, path, requires_admin in PathFinder.get_windows_junk_targets():
             section = "clean_deep" if key in deep_keys else "clean_basic"
@@ -3712,10 +3016,18 @@ class FreeCleanerQt(QMainWindow):
                 self.add_task("clean_game", CleanerTask(key=f"{base}_group", title_key=group["title_key"], desc_key=group["desc_key"], path=paths[0], paths=paths, category="gamer", default=False, fmt={"app": group["app"], "path": paths[0]}))
 
         # command-style cleanup actions
-        self.add_task("clean_browser", CleanerTask(key="dns_flush", title_key="task.dns_flush.title", desc_key="task.dns_flush.desc", kind="command", category="browsers", default=True, command=lambda: WindowsOps.run_command_args(["ipconfig.exe", "/flushdns"], timeout=60)))
         self.add_task("clean_deep", CleanerTask(key="recycle", title_key="task.recycle.title", desc_key="task.recycle.desc", kind="command", category="deep", default=False, command=WindowsOps.clear_recycle_bin))
         self.add_task("clean_deep", CleanerTask(key="registry_leftovers_conservative", title_key="task.registry_leftovers.title", desc_key="task.registry_leftovers.desc", kind="command", category="deep", default=False, command=lambda: WindowsOps.cleanup_registry_leftovers(include_machine=self.is_admin)))
-        self.add_task("clean_deep", CleanerTask(key="dism_clean", title_key="task.dism_clean.title", desc_key="task.dism_clean.desc", kind="command", category="ultimate", default=False, state=sys_state, requires_admin=True, command=lambda: WindowsOps.run_command_args(["dism.exe", "/Online", "/Cleanup-Image", "/StartComponentCleanup"], timeout=3600), danger="heavy"))
+        windows = os.environ.get("WINDIR") or os.environ.get("SystemRoot", "")
+        dism = os.path.join(windows, "System32", "dism.exe")
+        if IS_WINDOWS and os.path.isabs(dism) and os.path.isfile(dism):
+            self.add_task("clean_deep", CleanerTask(
+                key="dism_clean", title_key="task.dism_clean.title", desc_key="task.dism_clean.desc",
+                kind="command", category="ultimate", state=sys_state, requires_admin=True, danger="heavy",
+                command=lambda: WindowsOps.run_command_args(
+                    [dism, "/Online", "/Cleanup-Image", "/StartComponentCleanup"], timeout=3600,
+                ),
+            ))
 
     def register_optimizer_tasks(self) -> None:
         # Do not mark admin-only toggles as globally disabled when the app is not
@@ -3811,14 +3123,10 @@ class FreeCleanerQt(QMainWindow):
 
         self.revert_commands.update({
             "high_perf_plan": WindowsOps.restore_balanced_power_profile,
-            "safe_gaming_power_profile": WindowsOps.restore_balanced_power_profile,
-            "cpu_latency_power_profile": WindowsOps.restore_balanced_power_profile,
             "ultimate_perf_plan": WindowsOps.restore_balanced_power_profile,
             "disable_dynamic_tick_latency": WindowsOps.restore_dynamic_tick_default,
         })
-        self.add_task("opt_core", CleanerTask(key="high_perf_plan", title_key="task.high_perf_plan.title", desc_key="task.high_perf_plan.desc", kind="command", category="optimizer", state=state, requires_admin=True, command=lambda: WindowsOps.run_command_args(["powercfg.exe", "/S", "SCHEME_MIN"], timeout=90), control="switch"), switch=True)
-        self.add_task("opt_core", CleanerTask(key="safe_gaming_power_profile", title_key="task.safe_gaming_power_profile.title", desc_key="task.safe_gaming_power_profile.desc", kind="command", category="optimizer", state=state, requires_admin=True, command=WindowsOps.apply_safe_gaming_power_profile, control="switch"), switch=True)
-        self.add_task("opt_core", CleanerTask(key="cpu_latency_power_profile", title_key="task.cpu_latency_power_profile.title", desc_key="task.cpu_latency_power_profile.desc", kind="command", category="optimizer", state=state, requires_admin=True, command=WindowsOps.apply_cpu_latency_performance_profile, control="switch"), switch=True)
+        self.add_task("opt_core", CleanerTask(key="high_perf_plan", title_key="task.high_perf_plan.title", desc_key="task.high_perf_plan.desc", kind="command", category="optimizer", state=state if WindowsOps.supports_windows_10_or_11() else "disabled", requires_admin=True, command=lambda: WindowsOps.activate_power_scheme(WindowsOps.HIGH_PERFORMANCE_POWER_SCHEME), control="switch"), switch=True)
         self.add_task("opt_core", CleanerTask(key="ultimate_perf_plan", title_key="task.ultimate_perf_plan.title", desc_key="task.ultimate_perf_plan.desc", kind="command", category="optimizer", state=state if WindowsOps.supports_ultimate_performance() else "disabled", requires_admin=True, command=WindowsOps.try_enable_ultimate_performance, control="switch"), switch=True)
         self.add_task("opt_core", CleanerTask(key="purge_standby_ram", title_key="task.purge_standby_ram.title", desc_key="task.purge_standby_ram.desc", kind="command", category="optimizer", state=state, requires_admin=True, command=WindowsOps.purge_standby_memory, control="switch", instant_action=True), switch=True)
         self.add_task("opt_core", CleanerTask(key="disable_dynamic_tick_latency", title_key="task.disable_dynamic_tick_latency.title", desc_key="task.disable_dynamic_tick_latency.desc", kind="command", category="optimizer", state=state if WindowsOps.supports_dynamic_tick_toggle() else "disabled", requires_admin=True, command=lambda: WindowsOps.set_dynamic_tick_disabled(True), reboot_required=True, control="switch"), switch=True)
@@ -3842,93 +3150,34 @@ class FreeCleanerQt(QMainWindow):
             min_gap = 0.9
             remaining_ms = int(max(0.0, min_gap - (now - float(getattr(self, "_last_status_sync_started_at", 0.0)))) * 1000)
             if remaining_ms > 0:
-                QTimer.singleShot(remaining_ms, run)
+                QTimer.singleShot(remaining_ms, self, run)
                 return
             if getattr(self, "thread", None) is not None:
-                QTimer.singleShot(120, run)
+                QTimer.singleShot(120, self, run)
                 return
             if getattr(self, "toggle_jobs", {}):
                 # Do not rescan while a toggle worker is still active. That was
                 # the main source of stale/overwritten visual switch states.
-                QTimer.singleShot(180, run)
+                QTimer.singleShot(180, self, run)
                 return
             if getattr(self, "_status_sync_worker_active", False):
-                QTimer.singleShot(180, run)
+                QTimer.singleShot(180, self, run)
                 return
             self._status_sync_pending = False
             self._last_status_sync_started_at = time.monotonic()
             self.start_status_sync_worker()
 
-        QTimer.singleShot(max(0, int(delay_ms)), run)
-
-    def invalidate_system_status_cache(self) -> None:
-        self._active_power_scheme_cache = None
-        self._active_power_scheme_guid_cache = None
-        self._dynamic_tick_cache = None
-        self._powercfg_value_cache = {}
+        QTimer.singleShot(max(0, int(delay_ms)), self, run)
 
     @staticmethod
-    def _is_high_power_text(text: str) -> bool:
-        folded = str(text or "").casefold()
-        return ("scheme_min" in folded) or ("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c" in folded) or ("high performance" in folded)
-
-    @staticmethod
-    def _is_ultimate_power_text(text: str) -> bool:
-        folded = str(text or "").casefold()
-        return ("e9a42b02-d5df-448d-aa00-03f14749eb61" in folded) or ("ultimate performance" in folded)
-
-    @staticmethod
-    def _command_status_from_values(key: str, active_text: str, values: Dict[Tuple[str, str], Optional[int]], dynamic_tick: Optional[bool]) -> Optional[bool]:
+    def power_scheme_task_applied(key: str, active_guid: Optional[str]) -> Optional[bool]:
+        if active_guid is None:
+            return None
         if key == "high_perf_plan":
-            return FreeCleanerQt._is_high_power_text(active_text) if active_text else None
-        if key == "safe_gaming_power_profile":
-            if not active_text:
-                return None
-            high = FreeCleanerQt._is_high_power_text(active_text)
-            epp = values.get(("SUB_PROCESSOR", "PERFEPP"))
-            aspm = values.get(("SUB_PCIEXPRESS", "ASPM"))
-            boost = values.get(("SUB_PROCESSOR", "PERFBOOSTMODE"))
-            # ASPM alone is not enough to prove the CPU profile is applied.
-            processor_known = [value for value in (epp, boost) if value is not None]
-            if not processor_known:
-                return None if high else False
-            return high and (epp in (0, None)) and (aspm in (0, None)) and (boost in (1, 2, None))
-        if key == "cpu_latency_power_profile":
-            if not active_text:
-                return None
-            high = FreeCleanerQt._is_high_power_text(active_text)
-            epp = values.get(("SUB_PROCESSOR", "PERFEPP"))
-            aspm = values.get(("SUB_PCIEXPRESS", "ASPM"))
-            boost = values.get(("SUB_PROCESSOR", "PERFBOOSTMODE"))
-            min_cores = values.get(("SUB_PROCESSOR", "CPMINCORES"))
-            processor_known = [value for value in (epp, boost, min_cores) if value is not None]
-            if not processor_known:
-                return None if high else False
-            return high and (epp in (0, None)) and (aspm in (0, None)) and (boost in (2, None)) and (min_cores in (100, None))
+            return active_guid == WindowsOps.HIGH_PERFORMANCE_POWER_SCHEME
         if key == "ultimate_perf_plan":
-            return FreeCleanerQt._is_ultimate_power_text(active_text) if active_text else None
-        if key == "disable_dynamic_tick_latency":
-            return dynamic_tick
-        if key == "purge_standby_ram":
-            return False
+            return active_guid in {WindowsOps.ULTIMATE_POWER_SCHEME, WindowsOps.FREECLEANER_ULTIMATE_POWER_SCHEME}
         return None
-
-    def active_power_scheme_guid_cached(self, *, refresh: bool = False) -> Optional[str]:
-        # Non-blocking cache accessor.  The async status worker refreshes this.
-        return self._active_power_scheme_guid_cache
-
-    def powercfg_ac_value_cached(self, subgroup: str, setting: str) -> Optional[int]:
-        # Non-blocking cache accessor.  The async status worker refreshes this.
-        scheme = (self._active_power_scheme_guid_cache or "").lower()
-        return self._powercfg_value_cache.get((scheme, str(subgroup), str(setting)))
-
-    def active_power_scheme_text(self, *, refresh: bool = False) -> str:
-        # Non-blocking cache accessor.  Status worker refreshes the value.
-        return self._active_power_scheme_cache or ""
-
-    def dynamic_tick_disabled_state(self, *, refresh: bool = False) -> Optional[bool]:
-        # Non-blocking cache accessor.  Status worker refreshes the value.
-        return self._dynamic_tick_cache
 
     def command_task_applied(self, task: CleanerTask) -> Optional[bool]:
         # GUI code must not synchronously run powercfg/BCDEdit.  The async
@@ -4005,29 +3254,8 @@ class FreeCleanerQt(QMainWindow):
             started = time.monotonic()
             result: Dict[str, Any] = {"token": token, "items": {}, "elapsed_ms": 0}
             try:
-                active_text = ""
-                active_guid: Optional[str] = None
-                power_values: Dict[Tuple[str, str], Optional[int]] = {}
-
-                needs_power = any(item["key"] in {"high_perf_plan", "safe_gaming_power_profile", "cpu_latency_power_profile", "ultimate_perf_plan"} for item in snapshot)
-                if IS_WINDOWS and needs_power:
-                    rc, output = WindowsOps.run_command_capture(
-                        WindowsOps.powercfg_args("/getactivescheme"),
-                        timeout=30,
-                        log_failure=False,
-                        context={"feature": "qt_status_active_power_scheme", "optional": True},
-                    )
-                    if rc == 0 and output:
-                        active_text = " ".join(output.strip().split()).casefold()
-                        active_guid = WindowsOps.parse_active_power_scheme_guid(output)
-
-                def get_power_value(subgroup: str, setting: str) -> Optional[int]:
-                    key_tuple = (str(subgroup), str(setting))
-                    if key_tuple not in power_values:
-                        power_values[key_tuple] = WindowsOps.powercfg_get_ac_value(subgroup, setting, scheme=active_guid or "SCHEME_CURRENT") if IS_WINDOWS else None
-                    return power_values.get(key_tuple)
-
-                dynamic_tick: Optional[bool] = None
+                needs_power = any(item["key"] in {"high_perf_plan", "ultimate_perf_plan"} for item in snapshot)
+                active_guid = WindowsOps.active_power_scheme_guid() if needs_power else None
                 for item in snapshot:
                     key = str(item.get("key") or "")
                     registry_values = item.get("registry_values") or []
@@ -4052,21 +3280,12 @@ class FreeCleanerQt(QMainWindow):
                             log_qa_event("status_sync_command_skipped_boot_probe", key=key, admin=is_admin)
                             continue
 
-                        if key in {"safe_gaming_power_profile", "cpu_latency_power_profile"}:
-                            get_power_value("SUB_PROCESSOR", "PERFEPP")
-                            get_power_value("SUB_PCIEXPRESS", "ASPM")
-                            get_power_value("SUB_PROCESSOR", "PERFBOOSTMODE")
-                            if key == "cpu_latency_power_profile":
-                                get_power_value("SUB_PROCESSOR", "CPMINCORES")
-
-                        applied = FreeCleanerQt._command_status_from_values(key, active_text, power_values, dynamic_tick)
+                        applied = self.power_scheme_task_applied(key, active_guid)
                         result["items"][key] = {"kind": "command", "applied": applied}
                         log_qa_event("status_sync_command", key=key, applied=applied)
                     except Exception as exc:
                         result["items"][key] = {"kind": "error", "applied": None, "error": str(exc)}
                         log_error(f"status sync failed for {key}: {exc}")
-                result["active_text"] = active_text
-                result["active_guid"] = active_guid
                 result["elapsed_ms"] = int((time.monotonic() - started) * 1000)
                 self.status_bridge.finished.emit(token, result)
             except Exception as exc:
@@ -4097,8 +3316,6 @@ class FreeCleanerQt(QMainWindow):
             log_qa_event("status_sync_stale_result_ignored", token=token, current=getattr(self, "_status_sync_token", None))
             return
         self._status_sync_worker_active = False
-        self._active_power_scheme_cache = str(result.get("active_text") or "")
-        self._active_power_scheme_guid_cache = result.get("active_guid") or self._active_power_scheme_guid_cache
         items = result.get("items") or {}
         try:
             for task in self.tasks.values():
@@ -4158,10 +3375,10 @@ class FreeCleanerQt(QMainWindow):
         finally:
             self.setUpdatesEnabled(True)
             self._programmatic_change = False
-        try:
-            self._estimate_cancel_event.set()
-        except Exception:
-            pass
+        self.estimate_timer.stop()
+        self._estimate_cancel_event.set()
+        self._estimate_token += 1
+        self.on_selection_estimate_ready(self._estimate_token, 0)
         self.refresh_task_counts()
         self.log(self.tr("selected_reset_hint") if self.tr("selected_reset_hint") != "selected_reset_hint" else "Selection cleared.")
 
@@ -4236,7 +3453,7 @@ class FreeCleanerQt(QMainWindow):
         if hasattr(self, "card_junk"):
             self.card_junk.set_value(self.human_mb(safe_total) if safe_total else "—")
         if hasattr(self, "result_label"):
-            self.result_label.setText(f"Обрано до очищення: {self.human_mb(safe_total)}" if safe_total else (self.tr("freed_zero") if self.tr("freed_zero") != "freed_zero" else "Звільнено: 0.00 MB"))
+            self.result_label.setText(self.trf("estimated_selection", size=self.human_mb(safe_total)))
 
     def row_base_enabled(self, row: TaskRow) -> bool:
         task = row.task
@@ -4255,7 +3472,7 @@ class FreeCleanerQt(QMainWindow):
         # Power-plan actions target the same Windows power policy and must not
         # run on top of each other.  Independent registry/command toggles can run
         # in parallel; each still has its own row lock.
-        if key in {"high_perf_plan", "safe_gaming_power_profile", "cpu_latency_power_profile", "ultimate_perf_plan"}:
+        if key in {"high_perf_plan", "ultimate_perf_plan"}:
             return "power-policy"
         if key == "disable_dynamic_tick_latency":
             return "boot-policy"
@@ -4384,7 +3601,6 @@ class FreeCleanerQt(QMainWindow):
                 # Do not run any registry/powercfg/BCDEdit verification on the GUI
                 # thread.  The async status worker will verify and repaint shortly
                 # after.  This keeps the click handler constant-time.
-                self.invalidate_system_status_cache()
                 verified_state = None
             row.control.blockSignals(True)
             if task.instant_action:
@@ -4403,7 +3619,6 @@ class FreeCleanerQt(QMainWindow):
             row.set_selected_property(row.control.isChecked() and row.control.isEnabled())
             row.update_status(final_status)
             row.control.update()
-        self.invalidate_system_status_cache()
         self.refresh_task_counts()
         self.refresh_backup_state()
         log_action({"toggle": key, "ok": ok, "requested_enabled": requested_enabled, "verified": verified_state})
@@ -4579,7 +3794,14 @@ class FreeCleanerQt(QMainWindow):
             # to %LOCALAPPDATA%/FreeCleaner/logs/app.log instead.
             pass
 
+    def request_cleaner_stop(self) -> None:
+        self.cancel_event.set()
+        self.cancel_cleaner_btn.setEnabled(False)
+        self.result_label.setText(self.tr("cleaner_stopping"))
+
     def set_busy(self, busy: bool) -> None:
+        self.cancel_cleaner_btn.setVisible(busy)
+        self.cancel_cleaner_btn.setEnabled(busy)
         for btn in (
             getattr(self, "run_btn", None), getattr(self, "scan_btn", None), getattr(self, "reset_btn", None),
             getattr(self, "refresh_registry_btn", None),
@@ -4806,6 +4028,9 @@ class FreeCleanerQt(QMainWindow):
             self.show_toast(self.tr("wait_current_action"), "warning")
             return
         self.cancel_event.clear()
+        self.estimate_timer.stop()
+        self._estimate_cancel_event.set()
+        self._estimate_token += 1
         self.set_progress_value(0, animated=False)
         self.set_busy(True)
         self.thread = QThread()
@@ -4837,46 +4062,42 @@ class FreeCleanerQt(QMainWindow):
             self.log(text)
 
     def on_worker_finished(self, result: Dict[str, Any]) -> None:
-        op = str(result.get("op") or "")
-        total = self.safe_byte_count(result.get("total", self.analysis_total))
-        if op == "toggle":
-            key = str(result.get("toggle_key") or "")
-            row = self.rows.get(key)
-            task = self.tasks.get(key)
-            if row and result.get("momentary"):
-                row.control.blockSignals(True)
-                row.control.setChecked(False)
-                row.control.blockSignals(False)
-            if row and task and not task.registry_values:
-                row.update_status("applied" if result.get("enabled") and result.get("ok") else "ready")
-        elif op != "update":
-            self.analysis_total = total
-            if hasattr(self, "card_junk"):
-                self.card_junk.set_value(self.human_mb(total) if total else "—")
-            if "freed" in result:
-                self.freed_bytes = self.safe_byte_count(result.get("freed"))
-                selected_before = self.safe_byte_count(result.get("selected_before", total))
-                self.result_label.setText(self.trf("freed_selected_fmt", freed=self.human_mb(self.freed_bytes), selected=self.human_mb(selected_before)))
-            else:
-                self.result_label.setText(self.trf("found_size_fmt", size=self.human_mb(total)))
-        self.set_progress_value(100, animated=True)
+        op = result["op"]
+        cancelled = bool(result.get("cancelled"))
+        if op == "clean":
+            self.analysis_total = 0
+            self.card_junk.set_value("—")
+            self.freed_bytes = self.safe_byte_count(result["removed"])
+            detail = self.trf(
+                "cleaner_result_details", size=self.human_mb(self.freed_bytes),
+                skipped=result["skipped"], errors=result["errors"],
+            )
+            status = "cleaner_cancelled" if cancelled else (
+                "cleaner_partial" if result["errors"] or result["skipped"] else "cleaner_complete"
+            )
+            self.result_label.setText(f"{self.tr(status)} · {detail}")
+        elif cancelled:
+            status = "cleaner_cancelled"
+            self.result_label.setText(self.tr(status))
+        else:
+            status = ""
+            self.analysis_total = self.safe_byte_count(result["total"])
+            size = self.human_mb(self.analysis_total)
+            self.card_junk.set_value(size if self.analysis_total else "—")
+            self.result_label.setText(self.trf("found_size_fmt", size=size))
+        if not cancelled:
+            self.set_progress_value(100, animated=True)
         for key in getattr(self, "_cleaning_keys", []):
             row = self.rows.get(key)
             if row:
                 row.update_status(self.status_for_task(row.task))
         self.restore_cleaning_selection()
         self._cleaning_keys = []
-        if hasattr(self, "toast") and self.setting_bool("notify_on_finish", True):
-            if op == "update":
-                self.show_toast(self.tr("update_check_completed"), "info")
-            elif op == "toggle":
-                self.show_toast(self.tr("toggle_applied") if result.get("ok") else self.tr("toggle_apply_failed"), "success" if result.get("ok") else "error")
-            elif "tweaks" in result:
-                self.show_toast(self.trf("tweaks_applied_fmt", count=int(result.get("tweaks") or 0)), "success")
-            elif "freed" in result:
-                self.show_toast(self.trf("clean_completed_fmt", size=self.human_mb(self.freed_bytes)), "success")
+        if self.setting_bool("notify_on_finish", True):
+            if status:
+                self.show_toast(self.tr(status), "success" if status == "cleaner_complete" else "warning")
             else:
-                self.show_toast(self.trf("analysis_completed_fmt", size=self.human_mb(total)), "info")
+                self.show_toast(self.trf("analysis_completed_fmt", size=self.human_mb(self.analysis_total)), "info")
         self.refresh_backup_state()
         self.refresh_system_drive_status()
 
@@ -4928,7 +4149,7 @@ class FreeCleanerQt(QMainWindow):
         def job(emit: Callable[[int, str], None]) -> Dict[str, Any]:
             total = 0
             count = len(tasks)
-            workers = get_adaptive_workers("scan", SCAN_WORKERS)
+            workers = min(2, get_adaptive_workers("scan", count))
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
                 future_map = {executor.submit(SafeFS.fast_size_many, self._task_paths(task), self.cancel_event): task for task in tasks}
                 for idx, fut in enumerate(concurrent.futures.as_completed(future_map), start=1):
@@ -4940,7 +4161,7 @@ class FreeCleanerQt(QMainWindow):
                     total += size
                     title, _ = self.task_text(task)
                     emit(int(idx / count * 100), f"{title}: {self.human_mb(size)}")
-            return {"total": total, "op": "analysis"}
+            return {"total": total, "op": "analysis", "cancelled": self.cancel_event.is_set()}
         self.run_worker(job)
 
     def start_clean(self) -> None:
@@ -4948,137 +4169,47 @@ class FreeCleanerQt(QMainWindow):
         if not tasks:
             QMessageBox.information(self, "FreeCleaner", self.tr("nothing_selected"))
             return
-        if self.setting_bool("confirm_heavy_actions", True) and any(t.danger == "heavy" for t in tasks):
-            if QMessageBox.question(self, self.tr("confirm_heavy_title"), self.tr("confirm_heavy_message")) != QMessageBox.Yes:
-                return
-        self._cleaning_keys = [t.key for t in tasks]
-        self._pre_clean_selected_keys = set(self._cleaning_keys)
-        self._pre_clean_selected_bytes = self.safe_byte_count(getattr(self, "analysis_total", 0))
-        for task in tasks:
-            row = self.rows.get(task.key)
-            if row:
-                # Keep the user's selected checkboxes as-is.  Running state is a
-                # visual overlay only; selection must survive the cleanup pass.
-                row.set_selected_property(row.control.isChecked() and row.control.isEnabled())
-                row.set_running(True)
-        if hasattr(self, "result_label"):
-            self.result_label.setText(f"Очищення... Обрано: {self.human_mb(self._pre_clean_selected_bytes)}")
-        self.refresh_task_counts()
-        def job(emit: Callable[[int, str], None]) -> Dict[str, Any]:
-            total_before = 0
-            freed = 0
-            dir_tasks = [t for t in tasks if t.kind == "directory" and self._task_paths(t)]
-            cmd_tasks = [t for t in tasks if t.kind != "directory"]
-            workers = get_adaptive_workers("scan", SCAN_WORKERS)
-            emit(1, f"Аналіз: {len(dir_tasks)} modules")
-            task_sizes: Dict[str, int] = {}
-            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-                future_map = {executor.submit(SafeFS.fast_size_many, self._task_paths(task), self.cancel_event): task for task in dir_tasks}
-                for fut in concurrent.futures.as_completed(future_map):
-                    task = future_map[fut]
-                    try:
-                        size = self.safe_byte_count(fut.result())
-                    except Exception:
-                        size = 0
-                    task_sizes[task.key] = size
-                    total_before += size
-            if total_before:
-                emit(12, f"Знайдено: {self.human_mb(total_before)}")
-            # backup registry before optimizer registry tweaks
-            reg_keys: List[str] = []
-            for task in cmd_tasks:
-                for key in task.registry_keys or []:
-                    if key not in reg_keys:
-                        reg_keys.append(key)
-            if reg_keys:
-                backup = WindowsOps.backup_registry_keys(reg_keys)
-                emit(15, self.trf("registry_backup_created", path=backup) if backup else self.tr("registry_backup_failed"))
-                if not backup:
-                    return {"total": total_before, "freed": 0, "selected_before": getattr(self, "_pre_clean_selected_bytes", total_before), "op": "clean"}
-            step_base = 20
-            count = max(1, len(dir_tasks))
-            for idx, task in enumerate(dir_tasks, start=1):
-                paths = self._task_paths(task)
-                title, _ = self.task_text(task)
-                task_before = self.safe_byte_count(task_sizes.get(task.key, 0))
-                task_removed_live = 0
-                last_emit = 0.0
-                start_percent = step_base + int((idx - 1) / count * 58)
-                end_percent = step_base + int(idx / count * 58)
-
-                def on_removed(chunk: int, *, _title: str = title, _before: int = task_before, _start: int = start_percent, _end: int = end_percent) -> None:
-                    nonlocal task_removed_live, last_emit
-                    task_removed_live += self.safe_byte_count(chunk)
-                    now = time.monotonic()
-                    if now - last_emit < 0.16 and task_removed_live < _before:
-                        return
-                    last_emit = now
-                    if _before > 0:
-                        ratio = min(1.0, task_removed_live / max(1, _before))
-                        percent = _start + int((_end - _start) * ratio)
-                        emit(percent, f"{_title}: {self.human_mb(task_removed_live)} / {self.human_mb(_before)}")
-
-                result = SafeFS.clean_many(paths, on_removed, self.cancel_event)
-                removed = self.safe_byte_count(result.get("removed_bytes", 0))
-                freed += removed
-                skipped = int(result.get("skipped_busy", 0) or 0)
-                scheduled = int(result.get("scheduled_reboot", 0) or 0)
-                suffix = ""
-                if skipped or scheduled:
-                    suffix = f" • skipped busy: {skipped}" + (f" • reboot: {scheduled}" if scheduled else "")
-                emit(end_percent, f"{title}: {self.human_mb(removed)}{suffix}")
-            for idx, task in enumerate(cmd_tasks, start=1):
-                title, _ = self.task_text(task)
-                ok = True
-                if task.registry_values:
-                    statuses = WindowsOps.registry_statuses(task.registry_values)
-                    if statuses and all(s.get("matches") for s in statuses):
-                        ok = True
-                        emit(80 + int(idx / max(1, len(cmd_tasks)) * 18), f"{title}: already applied")
-                        continue
-                    ok = all(WindowsOps.apply_registry_values(task.registry_values) or [False])
-                elif task.command:
-                    res = task.command()
-                    ok = _operation_result_ok(res, f"task:{task.key}")
-                emit(80 + int(idx / max(1, len(cmd_tasks)) * 18), f"{title}: {'OK' if ok else 'FAIL'}")
-            return {"total": total_before, "freed": max(0, int(freed or 0)), "selected_before": getattr(self, "_pre_clean_selected_bytes", total_before), "op": "clean"}
-        self.run_worker(job)
-
-    def start_apply_tweaks(self) -> None:
-        tasks = [t for t in self.selected_tasks(include_optimizer=True) if t.category == "optimizer" and t.kind != "directory"]
-        if not tasks:
-            QMessageBox.information(self, "FreeCleaner", self.tr("nothing_selected"))
+        prompt = QMessageBox(self)
+        prompt.setWindowTitle(self.tr("clean_selected"))
+        prompt.setText(self.trf("confirm_clean_selection", count=len(tasks)))
+        prompt.setIcon(QMessageBox.Warning)
+        prompt.setTextFormat(Qt.PlainText)
+        prompt.setDetailedText("\n".join(self.task_text(task)[0] for task in tasks))
+        prompt.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
+        prompt.setDefaultButton(QMessageBox.Cancel)
+        prompt.button(QMessageBox.Yes).setText(self.tr("clean_selected"))
+        if prompt.exec() != QMessageBox.Yes or self._closing or self.thread is not None:
             return
-        if self.setting_bool("confirm_heavy_actions", True) and any(t.danger == "heavy" for t in tasks):
-            if QMessageBox.question(self, self.tr("confirm_heavy_title"), self.tr("confirm_heavy_message")) != QMessageBox.Yes:
-                return
+
+        jobs = [(task, self._task_paths(task), self.task_text(task)[0]) for task in tasks]
+        self._cleaning_keys = [task.key for task in tasks]
+        self._pre_clean_selected_keys = set(self._cleaning_keys)
+        for task in tasks:
+            self.rows[task.key].set_running(True)
+        self.result_label.setText(self.tr("cleaner_running"))
+        self.refresh_task_counts()
 
         def job(emit: Callable[[int, str], None]) -> Dict[str, Any]:
-            reg_keys: List[str] = []
-            for task in tasks:
-                for key in task.registry_keys or []:
-                    if key not in reg_keys:
-                        reg_keys.append(key)
-            if reg_keys:
-                backup = WindowsOps.backup_registry_keys(reg_keys)
-                emit(10, self.trf("registry_backup_created", path=backup) if backup else self.tr("registry_backup_failed"))
-                if not backup:
-                    return {"total": self.analysis_total, "freed": 0, "op": "tweaks"}
-            count = max(1, len(tasks))
-            for idx, task in enumerate(tasks, start=1):
-                title, _ = self.task_text(task)
-                ok = True
-                if task.registry_values:
-                    statuses = WindowsOps.registry_statuses(task.registry_values)
-                    if statuses and all(s.get("matches") for s in statuses):
-                        emit(10 + int(idx / count * 88), f"{title}: already applied")
-                        continue
-                    ok = all(WindowsOps.apply_registry_values(task.registry_values) or [False])
-                elif task.command:
-                    res = task.command()
-                    ok = _operation_result_ok(res, f"task:{task.key}")
-                emit(10 + int(idx / count * 88), f"{title}: {'OK' if ok else 'FAIL'}")
-            return {"total": self.analysis_total, "freed": 0, "tweaks": len(tasks), "op": "tweaks"}
+            removed = skipped = errors = 0
+            for index, (task, paths, title) in enumerate(jobs, start=1):
+                if self.cancel_event.is_set():
+                    break
+                start_percent = int((index - 1) / len(jobs) * 100)
+                emit(start_percent, title)
+                if task.kind == "directory":
+                    counters = SafeFS.clean_many(paths, lambda _chunk: None, self.cancel_event)
+                    removed += counters["removed_bytes"]
+                    skipped += counters["skipped_busy"] + counters["skipped_links"]
+                    errors += counters["errors"]
+                elif task.command is None or not _operation_result_ok(task.command(), f"task:{task.key}"):
+                    errors += 1
+                    emit(start_percent, f"{title} · {self.tr('action_failed_details')}")
+                if not self.cancel_event.is_set():
+                    emit(int(index / len(jobs) * 100), "")
+            return {
+                "op": "clean", "removed": removed, "skipped": skipped,
+                "errors": errors, "cancelled": self.cancel_event.is_set(),
+            }
 
         self.run_worker(job)
 
@@ -5692,6 +4823,7 @@ class FreeCleanerQt(QMainWindow):
         def job(emit: Callable[[int, str], None]) -> Dict[str, Any]:
             emit(10, "System check: collecting...")
             report = {
+                "windows_version": ".".join(map(str, get_windows_version())) if IS_WINDOWS else None,
                 "mode": "administrator" if self.is_admin else "restricted",
                 "registered_tasks": len(self.tasks),
                 "cleaner_tasks": len([t for t in self.tasks.values() if t.category != "optimizer"]),
