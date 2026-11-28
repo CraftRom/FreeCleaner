@@ -2443,10 +2443,6 @@ class WindowsOps:
             )
             log_qa_event("subprocess_completed", command=safe_args, rc=int(completed.returncode), elapsed_ms=elapsed, output_chars=len(output))
             ok = completed.returncode == 0
-            if ok and safe_args and str(safe_args[0]).lower().endswith("powercfg.exe"):
-                command_tokens = {str(part).casefold() for part in safe_args[1:]}
-                if command_tokens.intersection({"/s", "-s", "/setactive", "-setactive", "/setacvalueindex", "-setacvalueindex", "/setdcvalueindex", "-setdcvalueindex", "-duplicatescheme"}):
-                    WindowsOps.invalidate_powercfg_cache(" ".join(safe_args[:3]))
             if not ok and log_failure:
                 log_error(f"args failed rc={completed.returncode}: {safe_args}: {str(output)[:1000]}")
             return ok
@@ -3838,33 +3834,6 @@ class WindowsOps:
         return WindowsOps.supports_windows_10_or_11()
 
     @staticmethod
-    def parse_powercfg_numeric_value(output: str) -> Optional[int]:
-        """Extract only an explicit AC setting value from powercfg output.
-
-        Older builds used the last number found in the text as a fallback.  That
-        is unsafe: on localized/OEM output without a real setting block it can
-        pick numbers from the scheme GUID, for example the ``9685`` segment in a
-        Balanced plan GUID, and then mark hidden CPU power settings as applied.
-        """
-        text = str(output or "")
-        if not text.strip():
-            return None
-        patterns = (
-            r"Current\s+AC\s+Power\s+Setting\s+Index\s*:\s*(0x[0-9a-fA-F]+|\d+)",
-            r"Power\s+Setting\s+AC\s+Value\s+Index\s*:\s*(0x[0-9a-fA-F]+|\d+)",
-            r"AC\s+Power\s+Setting\s+Index\s*:\s*(0x[0-9a-fA-F]+|\d+)",
-        )
-        for pattern in patterns:
-            match = re.search(pattern, text, flags=re.IGNORECASE)
-            if match:
-                raw = match.group(1)
-                try:
-                    return int(raw, 16) if raw.lower().startswith("0x") else int(raw)
-                except Exception:
-                    return None
-        return None
-
-    @staticmethod
     def bcdedit_current_output(*, timeout: int = 45) -> Tuple[int, str]:
         """Return BCDEdit output for the current/default boot entry.
 
@@ -3959,265 +3928,55 @@ class WindowsOps:
         return absent
 
 
-    POWERCFG_ALIAS_MAP: Dict[str, str] = {
-        # Microsoft powercfg aliases are not guaranteed to be accepted on every
-        # localized/OEM Windows image. Use official GUIDs internally, while still
-        # allowing old call sites to pass friendly aliases.
-        "SCHEME_CURRENT": "SCHEME_CURRENT",
-        "SCHEME_BALANCED": "SCHEME_BALANCED",
-        "SCHEME_MIN": "SCHEME_MIN",
-        "SCHEME_MAX": "SCHEME_MAX",
-        "SUB_PROCESSOR": "54533251-82be-4824-96c1-47b60b740d00",
-        "SUB_PCIEXPRESS": "501a4d13-42af-4429-9fd1-a8218c268e20",
-        "PERFEPP": "36687f9e-e3a5-4dbf-b1dc-15eb381c6863",
-        "PERFBOOSTMODE": "be337238-0d82-4146-a960-4f3749d470c7",
-        "CPMINCORES": "0cc5b647-c1df-4637-891a-dec35c318583",
-        "ASPM": "ee12f906-d277-404b-b6da-e5fa1a576df5",
-        "PERFINCPOL": "465e1f50-b610-473a-ab58-00d1077dc418",
-        "PERFDECPOL": "40fbefc7-2e9d-4d25-a185-0cf891d08c1e",
-        "PERFINCTHRESHOLD": "06cadf0e-64ed-448a-8927-ce7bf90eb35d",
-        "PERFDECTHRESHOLD": "12a0ab44-fe28-4fa9-b3bd-4b64f44960a6",
-        "DISTRIBUTEUTIL": "e0007330-f589-42ed-a401-5ddb10e785d3",
-    }
+    BALANCED_POWER_SCHEME = "381b4222-f694-41f0-9685-ff5bb260df2e"
+    HIGH_PERFORMANCE_POWER_SCHEME = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
+    ULTIMATE_POWER_SCHEME = "e9a42b02-d5df-448d-aa00-03f14749eb61"
+    FREECLEANER_ULTIMATE_POWER_SCHEME = "e1d260c9-6dd9-4acd-936e-26000f55a867"
+    POWER_SCHEME_GUID_RE = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.IGNORECASE)
 
     @staticmethod
-    def powercfg_token(name_or_guid: str) -> str:
-        text = str(name_or_guid or "").strip()
-        return WindowsOps.POWERCFG_ALIAS_MAP.get(text.upper(), text)
-
-    @staticmethod
-    def powercfg_args(*parts: str) -> List[str]:
-        return ["powercfg.exe", *[WindowsOps.powercfg_token(part) for part in parts]]
-
-    POWERCFG_UNSUPPORTED_CACHE: Dict[Tuple[str, str, str], float] = {}
-    POWERCFG_ACTIVE_SCHEME_CACHE: Tuple[Optional[str], float] = (None, 0.0)
-    POWERCFG_ACTIVE_SCHEME_TTL_SECONDS = 8.0
-
-    @staticmethod
-    def invalidate_powercfg_cache(reason: str = "") -> None:
-        """Drop short-lived powercfg caches after a power policy write."""
-        try:
-            WindowsOps.POWERCFG_ACTIVE_SCHEME_CACHE = (None, 0.0)
-            WindowsOps.POWERCFG_UNSUPPORTED_CACHE.clear()
-            log_action({"powercfg_cache_invalidated": {"reason": reason or "manual"}})
-        except Exception:
-            pass
-
-    @staticmethod
-    def parse_active_power_scheme_guid(output: str) -> Optional[str]:
-        match = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(output or ""))
-        return match.group(1).lower() if match else None
-
-    @staticmethod
-    def active_power_scheme_guid(*, timeout: int = 30, force_refresh: bool = False) -> Optional[str]:
+    def active_power_scheme_guid(*, timeout: int = 15) -> Optional[str]:
         if not IS_WINDOWS:
             return None
-        now = time.monotonic()
-        cached_guid, cached_at = WindowsOps.POWERCFG_ACTIVE_SCHEME_CACHE
-        if cached_guid and not force_refresh and now - cached_at < WindowsOps.POWERCFG_ACTIVE_SCHEME_TTL_SECONDS:
-            log_action({"powercfg_active_scheme_cache_hit": {"scheme": cached_guid, "age_ms": int((now - cached_at) * 1000)}})
-            return cached_guid
         rc, output = WindowsOps.run_command_capture(
-            WindowsOps.powercfg_args("/getactivescheme"),
-            timeout=timeout,
-            log_failure=False,
-            context={"feature": "powercfg_active_scheme", "optional": True, "cache": "refresh"},
+            ["powercfg.exe", "/getactivescheme"], timeout=timeout, log_failure=False,
         )
-        if rc != 0:
-            return cached_guid
-        guid = WindowsOps.parse_active_power_scheme_guid(output)
-        if guid:
-            WindowsOps.POWERCFG_ACTIVE_SCHEME_CACHE = (guid, now)
-        return guid
+        match = WindowsOps.POWER_SCHEME_GUID_RE.search(output) if rc == 0 else None
+        return match.group().lower() if match else None
 
     @staticmethod
-    def powercfg_current_scheme_token() -> str:
-        # Some Windows 11/OEM builds reject SCHEME_CURRENT for query/value-index
-        # calls.  The active scheme GUID is more stable and still points at the
-        # same policy FreeCleaner is about to inspect or edit.
-        return WindowsOps.active_power_scheme_guid() or "SCHEME_CURRENT"
-
-    @staticmethod
-    def powercfg_set_ac_value(subgroup: str, setting: str, value: Any, *, timeout: int = 90) -> bool:
+    def activate_power_scheme(guid: str) -> bool:
         if not IS_WINDOWS:
             return False
-        scheme = WindowsOps.powercfg_current_scheme_token()
-        args = WindowsOps.powercfg_args("/setacvalueindex", scheme, subgroup, setting, str(value))
-        return WindowsOps.run_command_args(args, timeout=timeout, noisy=False, log_failure=False, context={"feature": "powercfg_set_ac_value", "scheme": scheme, "subgroup": subgroup, "setting": setting, "value": value, "optional": True})
-
-    @staticmethod
-    def _translate_powercfg_command(args: List[str], scheme: Optional[str] = None) -> List[str]:
-        translated = list(args)
-        if translated and translated[0].lower() == "powercfg.exe":
-            out = ["powercfg.exe"]
-            for part in translated[1:]:
-                token = WindowsOps.powercfg_token(part)
-                if scheme and token.upper() == "SCHEME_CURRENT":
-                    token = scheme
-                out.append(token)
-            translated = out
-        return translated
-
-    @staticmethod
-    def _run_powercfg_commands(commands: List[List[str]], timeout: int = 90) -> int:
-        """Run powercfg commands and return how many completed successfully.
-
-        Power aliases are not guaranteed to exist on every Windows 10/11 build,
-        OEM image, CPU generation, or power plan.  Treat unsupported aliases as a
-        soft failure so one missing setting does not break the whole optimizer.
-        """
-        ok_count = 0
-        scheme = WindowsOps.powercfg_current_scheme_token()
-        for args in commands:
-            translated = WindowsOps._translate_powercfg_command(args, scheme=scheme)
-            if WindowsOps.run_command_args(translated, timeout=timeout, log_failure=False, context={"feature": "powercfg_profile_apply", "scheme": scheme, "optional": True}):
-                ok_count += 1
-        return ok_count
-
-    @staticmethod
-    def powercfg_get_ac_value(subgroup: str, setting: str, scheme: Optional[str] = None) -> Optional[int]:
-        """Read a Windows power AC setting without console flashes.
-
-        Uses `/QUERY` first and only falls back when the query contains a real
-        setting block but no parseable value.  If Windows/OEM returns only the
-        scheme header, the setting is treated as unsupported immediately to avoid
-        noisy `/GETACVALUEINDEX` calls. Unsupported settings are optional: full
-        stdout/stderr stays in system.log, while errors.log is reserved for real
-        application failures.
-        """
-        if not IS_WINDOWS:
-            return None
-        subgroup_token = WindowsOps.powercfg_token(subgroup)
-        setting_token = WindowsOps.powercfg_token(setting)
-        scheme = scheme or WindowsOps.powercfg_current_scheme_token()
-        cache_key = (str(scheme).lower(), str(subgroup_token).lower(), str(setting_token).lower())
-        now = time.monotonic()
-        cached_at = WindowsOps.POWERCFG_UNSUPPORTED_CACHE.get(cache_key)
-        if cached_at and now - cached_at < 90:
-            log_action({"powercfg_optional_cached_unavailable": {"scheme": scheme, "subgroup": subgroup, "setting": setting}})
-            return None
-
-        # Query first. On Windows 11/OEM images a hidden setting can return only
-        # the scheme header.  That is not a valid value source, and falling back to
-        # `/GETACVALUEINDEX` only adds "Invalid Parameters" noise and latency.
-        query_args = WindowsOps.powercfg_args("/QUERY", scheme, subgroup_token, setting_token)
-        rc, output = WindowsOps.run_command_capture(
-            query_args,
-            timeout=45,
-            log_failure=False,
-            context={
-                "feature": "powercfg_ac_value",
-                "scheme": scheme,
-                "subgroup": subgroup,
-                "setting": setting,
-                "attempt": 1,
-                "optional": True,
-            },
-        )
-        last_rc = rc
-        if rc == 0 and output:
-            value = WindowsOps.parse_powercfg_numeric_value(output)
-            log_action({"powercfg_value_probe": {"scheme": scheme, "subgroup": subgroup, "setting": setting, "attempt": 1, "value": value}})
-            if value is not None:
-                return value
-            if "power setting guid" not in str(output).casefold():
-                WindowsOps.POWERCFG_UNSUPPORTED_CACHE[cache_key] = now
-                log_action({"powercfg_query_missing_setting_block": {"scheme": scheme, "subgroup": subgroup, "setting": setting, "fallback": "skipped_getacvalueindex"}})
-                return None
-
-        # Fallback only when QUERY clearly saw a setting record but the localized
-        # output did not contain a parseable AC index.
-        get_args = WindowsOps.powercfg_args("/GETACVALUEINDEX", scheme, subgroup_token, setting_token)
-        rc, output = WindowsOps.run_command_capture(
-            get_args,
-            timeout=45,
-            log_failure=False,
-            context={
-                "feature": "powercfg_ac_value",
-                "scheme": scheme,
-                "subgroup": subgroup,
-                "setting": setting,
-                "attempt": 2,
-                "optional": True,
-                "fallback_reason": "query_record_without_parseable_value",
-            },
-        )
-        last_rc = rc
-        if rc == 0 and output:
-            value = WindowsOps.parse_powercfg_numeric_value(output)
-            log_action({"powercfg_value_probe": {"scheme": scheme, "subgroup": subgroup, "setting": setting, "attempt": 2, "value": value}})
-            if value is not None:
-                return value
-        WindowsOps.POWERCFG_UNSUPPORTED_CACHE[cache_key] = now
-        log_action({"powercfg_optional_unavailable": {"scheme": scheme, "subgroup": subgroup, "setting": setting, "rc": last_rc}})
-        return None
-
-    @staticmethod
-    def apply_safe_gaming_power_profile() -> bool:
-        """Apply conservative Windows power settings for gaming.
-
-        This intentionally stays at the Windows power-policy layer.  It does not
-        touch CPU/GPU voltage, clocks, firmware, fan curves, thermal limits or
-        vendor-specific driver overclocking APIs.
-        """
-        if not IS_WINDOWS:
+        if not WindowsOps.run_command_args(["powercfg.exe", "/setactive", guid], timeout=30):
             return False
-
-        # Switch to the built-in High Performance plan, then tune only AC values
-        # that reduce power-saving latency while the machine is plugged in.  Do
-        # not force CPU min/max state here; OEM Balanced/High Performance values
-        # can be restored safely by switching back to Balanced.
-        switched = WindowsOps.run_command_args(WindowsOps.powercfg_args("/S", "SCHEME_MIN"), timeout=90)
-        optional_commands = [
-            ["powercfg.exe", "/setacvalueindex", "SCHEME_CURRENT", "SUB_PROCESSOR", "PERFEPP", "0"],
-            ["powercfg.exe", "/setacvalueindex", "SCHEME_CURRENT", "SUB_PROCESSOR", "PERFBOOSTMODE", "1"],
-            ["powercfg.exe", "/setacvalueindex", "SCHEME_CURRENT", "SUB_PCIEXPRESS", "ASPM", "0"],
-            ["powercfg.exe", "/setactive", "SCHEME_CURRENT"],
-        ]
-        optional_ok = WindowsOps._run_powercfg_commands(optional_commands)
-
-        # Some Windows editions or OEM power plans do not expose every alias.
-        # The profile is still useful when the plan switch succeeded.
-        return switched or optional_ok >= 2
-
-    @staticmethod
-    def apply_cpu_latency_performance_profile() -> bool:
-        """Apply an advanced AC-only CPU latency profile for games.
-
-        This profile is for desktops or plugged-in laptops where frametime
-        consistency matters more than heat, battery life, and idle power.  It is
-        still safer than overclocking: it only asks Windows to favor performance
-        through official power-policy aliases, and unsupported aliases are skipped.
-        """
-        if not IS_WINDOWS:
+        active = WindowsOps.active_power_scheme_guid()
+        if active != guid:
+            log_error(f"power scheme activation not verified: expected {guid}, active {active}")
             return False
-
-        switched = WindowsOps.run_command_args(WindowsOps.powercfg_args("/S", "SCHEME_MIN"), timeout=90)
-        commands = [
-            ["powercfg.exe", "/setacvalueindex", "SCHEME_CURRENT", "SUB_PROCESSOR", "PERFEPP", "0"],
-            ["powercfg.exe", "/setacvalueindex", "SCHEME_CURRENT", "SUB_PROCESSOR", "PERFBOOSTMODE", "2"],
-            ["powercfg.exe", "/setacvalueindex", "SCHEME_CURRENT", "SUB_PROCESSOR", "PERFINCPOL", "2"],
-            ["powercfg.exe", "/setacvalueindex", "SCHEME_CURRENT", "SUB_PROCESSOR", "PERFDECPOL", "1"],
-            ["powercfg.exe", "/setacvalueindex", "SCHEME_CURRENT", "SUB_PROCESSOR", "PERFINCTHRESHOLD", "10"],
-            ["powercfg.exe", "/setacvalueindex", "SCHEME_CURRENT", "SUB_PROCESSOR", "PERFDECTHRESHOLD", "8"],
-            ["powercfg.exe", "/setacvalueindex", "SCHEME_CURRENT", "SUB_PROCESSOR", "CPMINCORES", "100"],
-            ["powercfg.exe", "/setacvalueindex", "SCHEME_CURRENT", "SUB_PROCESSOR", "DISTRIBUTEUTIL", "0"],
-            ["powercfg.exe", "/setacvalueindex", "SCHEME_CURRENT", "SUB_PCIEXPRESS", "ASPM", "0"],
-            ["powercfg.exe", "/setactive", "SCHEME_CURRENT"],
-        ]
-        ok_count = WindowsOps._run_powercfg_commands(commands)
-        return switched or ok_count >= 4
+        return True
 
     @staticmethod
     def restore_balanced_power_profile() -> bool:
-        """Return Windows to the built-in Balanced power plan.
+        return WindowsOps.activate_power_scheme(WindowsOps.BALANCED_POWER_SCHEME)
 
-        Avoid `powercfg -restoredefaultschemes` here because it removes custom OEM
-        and user-created plans.  Switching back to Balanced is a safer rollback.
-        """
+    @staticmethod
+    def try_enable_ultimate_performance() -> bool:
         if not IS_WINDOWS:
             return False
-        return WindowsOps.run_command_args(WindowsOps.powercfg_args("/S", "SCHEME_BALANCED"), timeout=90)
+        rc, output = WindowsOps.run_command_capture(["powercfg.exe", "/list"], timeout=15)
+        if rc != 0:
+            return False
+        schemes = {guid.lower() for guid in WindowsOps.POWER_SCHEME_GUID_RE.findall(output)}
+        original = WindowsOps.ULTIMATE_POWER_SCHEME
+        managed = WindowsOps.FREECLEANER_ULTIMATE_POWER_SCHEME
+        if original in schemes:
+            return WindowsOps.activate_power_scheme(original)
+        if managed not in schemes and not WindowsOps.run_command_args(
+            ["powercfg.exe", "/duplicatescheme", original, managed], timeout=30,
+        ):
+            return False
+        return WindowsOps.activate_power_scheme(managed)
 
     @staticmethod
     def purge_standby_memory() -> bool:
@@ -4301,20 +4060,6 @@ class WindowsOps:
             pass
 
         return False
-
-    @staticmethod
-    def try_enable_ultimate_performance() -> bool:
-        ultimate_guid = "e9a42b02-d5df-448d-aa00-03f14749eb61"
-        duplicated = WindowsOps.run_command_args(
-            ["powercfg.exe", "-duplicatescheme", ultimate_guid],
-            timeout=60,
-        )
-        switched = WindowsOps.run_command_args(
-            ["powercfg.exe", "/S", ultimate_guid],
-            timeout=60,
-        )
-        return duplicated or switched
-
 
 class SafeFS:
     """Filesystem helpers optimized for safe cache cleanup.

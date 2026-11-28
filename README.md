@@ -83,7 +83,7 @@ The main goal of the project is not to become a bloated "all-in-one miracle opti
 - user-controlled
 - practical for everyday use
 
-The gaming optimizer is intentionally conservative. It can adjust Windows-level policies such as Game Mode, High Performance power profile, AC-only CPU/PCIe latency settings without forcing CPU min/max state, an optional maximum CPU latency/performance profile, Hardware-Accelerated GPU Scheduling registry flags, MMCSS gaming scheduling, Power Throttling policy, standby RAM cache cleanup, shader cache cleanup, and an optional dynamic-tick latency test. It does not overclock hardware, change voltages, disable thermal protection, edit fan curves, patch the kernel, or call vendor-specific GPU tuning APIs.
+The gaming optimizer is intentionally conservative. It can adjust Windows-level policies such as Game Mode, High Performance and Ultimate Performance power plans, Hardware-Accelerated GPU Scheduling registry flags, MMCSS gaming scheduling, Power Throttling policy, standby RAM cache cleanup, shader cache cleanup, and an optional dynamic-tick latency test. It does not overclock hardware, change voltages, disable thermal protection, edit fan curves, patch the kernel, or call vendor-specific GPU tuning APIs.
 
 ---
 
@@ -92,7 +92,7 @@ The gaming optimizer is intentionally conservative. It can adjust Windows-level 
 - Clean temporary and non-essential files
 - Expanded Windows, browser, app, launcher, shader cache, Windows log, ProgramData/SystemTemp and packaged-app temp cleanup
 - Safer cleanup traversal that skips symlinks/junctions instead of following them
-- Safe gaming optimizer actions for Windows Game Mode, power policy, optional maximum CPU latency profile, GPU scheduling settings, MMCSS, Power Throttling, dynamic-tick testing, standby RAM cleanup, streaming diagnostics, OneDrive background-impact checks and a read-only gaming compatibility report
+- Safe gaming optimizer actions for Windows Game Mode, Windows power plans, GPU scheduling settings, MMCSS, Power Throttling, dynamic-tick testing, standby RAM cleanup, streaming diagnostics, OneDrive background-impact checks and a read-only gaming compatibility report
 - Conservative registry leftovers cleanup for clearly broken Open With/Application, App Paths and startup entries, with registry backup before deletion
 - UI filtering that hides empty sections and keeps large task lists easier to scan
 - Full Qt / PySide6 interface with Home, Cleaner, Optimizer, Registry Safety, Diagnostics and Settings areas
@@ -166,16 +166,13 @@ The diagnostics do not rewrite OBS profiles automatically. That is intentional: 
 
 FreeCleaner does not assume that Windows secretly throttles older CPUs on purpose. The practical, user-controllable performance limiters are regular Windows policies and security features:
 
-- **Power policy**: High Performance, EPP=0, boost policy, faster frequency ramp-up, core parking policy and PCIe ASPM can reduce power-saving latency when the PC is plugged in. FreeCleaner does not force CPU min/max state to 100%.
-- **Maximum CPU latency/performance profile**: optional, not selected by default. It uses official `powercfg` aliases for AC-only EPP=0, aggressive boost, faster frequency ramp-up, unparked cores and PCIe ASPM off. This can help frametime consistency on some old and modern CPUs, but it can also increase heat and fan noise. Use it one change at a time and monitor temperatures.
-- **Balanced rollback**: a separate action switches Windows back to the built-in Balanced power plan without deleting custom OEM plans.
+- **Power plans**: FreeCleaner can activate High Performance or Ultimate Performance and verify the result by GUID. Turning either switch off selects Balanced. Power-plan settings are left intact, including settings changed by older FreeCleaner builds. When Ultimate Performance needs to be created, FreeCleaner uses one dedicated scheme GUID and reuses it on subsequent runs.
 - **Power Throttling / Efficiency behavior**: the advanced optimizer can disable the system-wide PowerThrottling registry policy, but this requires testing and a reboot.
 - **MMCSS Games profile**: the app uses the documented lowest useful `SystemResponsiveness` value instead of the old `0` tweak, because Windows clamps invalid values.
 - **HAGS**: Hardware-Accelerated GPU Scheduling is optional. Some systems benefit, others get stutter, so both enable and disable actions are available and protected from running together.
 - **Dynamic tick**: the advanced `disabledynamictick=yes` task is only a latency experiment for problematic frametime jitter. Microsoft documents this BCDEdit option mainly as a debugging switch, so it is not selected by default and a restore-default action is included.
 - **VBS / Memory integrity**: FreeCleaner only opens the official Windows Security page. It does not disable this automatically because it is a security trade-off, not a harmless cleanup tweak.
 
-Recommended flow for gaming: apply the normal gaming profile first, reboot, test a real game session, then try advanced options one at a time. Do not stack every tweak blindly. For laptops, use the maximum CPU profile only when plugged in and temperatures are under control.
 
 ## Project Structure
 

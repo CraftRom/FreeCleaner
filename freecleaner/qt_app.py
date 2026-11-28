@@ -1637,13 +1637,9 @@ class FreeCleanerQt(QMainWindow):
         self._status_sync_token = 0
         self._status_sync_worker_active = False
         self._status_applied_cache: Dict[str, Optional[bool]] = {}
-        self._active_power_scheme_cache: Optional[str] = None
-        self._active_power_scheme_guid_cache: Optional[str] = None
-        self._dynamic_tick_cache: Optional[bool] = None
         self._cleaning_keys: List[str] = []
         self._status_sync_pending = False
         self._last_status_sync_started_at = 0.0
-        self._powercfg_value_cache: Dict[Tuple[str, str], Optional[int]] = {}
         self._last_ui_heartbeat_monotonic = time.monotonic()
         self._last_ui_heartbeat_logged = 0.0
         self._ui_watchdog_stop = threading.Event()
@@ -3127,14 +3123,10 @@ class FreeCleanerQt(QMainWindow):
 
         self.revert_commands.update({
             "high_perf_plan": WindowsOps.restore_balanced_power_profile,
-            "safe_gaming_power_profile": WindowsOps.restore_balanced_power_profile,
-            "cpu_latency_power_profile": WindowsOps.restore_balanced_power_profile,
             "ultimate_perf_plan": WindowsOps.restore_balanced_power_profile,
             "disable_dynamic_tick_latency": WindowsOps.restore_dynamic_tick_default,
         })
-        self.add_task("opt_core", CleanerTask(key="high_perf_plan", title_key="task.high_perf_plan.title", desc_key="task.high_perf_plan.desc", kind="command", category="optimizer", state=state, requires_admin=True, command=lambda: WindowsOps.run_command_args(["powercfg.exe", "/S", "SCHEME_MIN"], timeout=90), control="switch"), switch=True)
-        self.add_task("opt_core", CleanerTask(key="safe_gaming_power_profile", title_key="task.safe_gaming_power_profile.title", desc_key="task.safe_gaming_power_profile.desc", kind="command", category="optimizer", state=state, requires_admin=True, command=WindowsOps.apply_safe_gaming_power_profile, control="switch"), switch=True)
-        self.add_task("opt_core", CleanerTask(key="cpu_latency_power_profile", title_key="task.cpu_latency_power_profile.title", desc_key="task.cpu_latency_power_profile.desc", kind="command", category="optimizer", state=state, requires_admin=True, command=WindowsOps.apply_cpu_latency_performance_profile, control="switch"), switch=True)
+        self.add_task("opt_core", CleanerTask(key="high_perf_plan", title_key="task.high_perf_plan.title", desc_key="task.high_perf_plan.desc", kind="command", category="optimizer", state=state if WindowsOps.supports_windows_10_or_11() else "disabled", requires_admin=True, command=lambda: WindowsOps.activate_power_scheme(WindowsOps.HIGH_PERFORMANCE_POWER_SCHEME), control="switch"), switch=True)
         self.add_task("opt_core", CleanerTask(key="ultimate_perf_plan", title_key="task.ultimate_perf_plan.title", desc_key="task.ultimate_perf_plan.desc", kind="command", category="optimizer", state=state if WindowsOps.supports_ultimate_performance() else "disabled", requires_admin=True, command=WindowsOps.try_enable_ultimate_performance, control="switch"), switch=True)
         self.add_task("opt_core", CleanerTask(key="purge_standby_ram", title_key="task.purge_standby_ram.title", desc_key="task.purge_standby_ram.desc", kind="command", category="optimizer", state=state, requires_admin=True, command=WindowsOps.purge_standby_memory, control="switch", instant_action=True), switch=True)
         self.add_task("opt_core", CleanerTask(key="disable_dynamic_tick_latency", title_key="task.disable_dynamic_tick_latency.title", desc_key="task.disable_dynamic_tick_latency.desc", kind="command", category="optimizer", state=state if WindowsOps.supports_dynamic_tick_toggle() else "disabled", requires_admin=True, command=lambda: WindowsOps.set_dynamic_tick_disabled(True), reboot_required=True, control="switch"), switch=True)
@@ -3177,74 +3169,15 @@ class FreeCleanerQt(QMainWindow):
 
         QTimer.singleShot(max(0, int(delay_ms)), self, run)
 
-    def invalidate_system_status_cache(self) -> None:
-        self._active_power_scheme_cache = None
-        self._active_power_scheme_guid_cache = None
-        self._dynamic_tick_cache = None
-        self._powercfg_value_cache = {}
-
     @staticmethod
-    def _is_high_power_text(text: str) -> bool:
-        folded = str(text or "").casefold()
-        return ("scheme_min" in folded) or ("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c" in folded) or ("high performance" in folded)
-
-    @staticmethod
-    def _is_ultimate_power_text(text: str) -> bool:
-        folded = str(text or "").casefold()
-        return ("e9a42b02-d5df-448d-aa00-03f14749eb61" in folded) or ("ultimate performance" in folded)
-
-    @staticmethod
-    def _command_status_from_values(key: str, active_text: str, values: Dict[Tuple[str, str], Optional[int]], dynamic_tick: Optional[bool]) -> Optional[bool]:
+    def power_scheme_task_applied(key: str, active_guid: Optional[str]) -> Optional[bool]:
+        if active_guid is None:
+            return None
         if key == "high_perf_plan":
-            return FreeCleanerQt._is_high_power_text(active_text) if active_text else None
-        if key == "safe_gaming_power_profile":
-            if not active_text:
-                return None
-            high = FreeCleanerQt._is_high_power_text(active_text)
-            epp = values.get(("SUB_PROCESSOR", "PERFEPP"))
-            aspm = values.get(("SUB_PCIEXPRESS", "ASPM"))
-            boost = values.get(("SUB_PROCESSOR", "PERFBOOSTMODE"))
-            # ASPM alone is not enough to prove the CPU profile is applied.
-            processor_known = [value for value in (epp, boost) if value is not None]
-            if not processor_known:
-                return None if high else False
-            return high and (epp in (0, None)) and (aspm in (0, None)) and (boost in (1, 2, None))
-        if key == "cpu_latency_power_profile":
-            if not active_text:
-                return None
-            high = FreeCleanerQt._is_high_power_text(active_text)
-            epp = values.get(("SUB_PROCESSOR", "PERFEPP"))
-            aspm = values.get(("SUB_PCIEXPRESS", "ASPM"))
-            boost = values.get(("SUB_PROCESSOR", "PERFBOOSTMODE"))
-            min_cores = values.get(("SUB_PROCESSOR", "CPMINCORES"))
-            processor_known = [value for value in (epp, boost, min_cores) if value is not None]
-            if not processor_known:
-                return None if high else False
-            return high and (epp in (0, None)) and (aspm in (0, None)) and (boost in (2, None)) and (min_cores in (100, None))
+            return active_guid == WindowsOps.HIGH_PERFORMANCE_POWER_SCHEME
         if key == "ultimate_perf_plan":
-            return FreeCleanerQt._is_ultimate_power_text(active_text) if active_text else None
-        if key == "disable_dynamic_tick_latency":
-            return dynamic_tick
-        if key == "purge_standby_ram":
-            return False
+            return active_guid in {WindowsOps.ULTIMATE_POWER_SCHEME, WindowsOps.FREECLEANER_ULTIMATE_POWER_SCHEME}
         return None
-
-    def active_power_scheme_guid_cached(self, *, refresh: bool = False) -> Optional[str]:
-        # Non-blocking cache accessor.  The async status worker refreshes this.
-        return self._active_power_scheme_guid_cache
-
-    def powercfg_ac_value_cached(self, subgroup: str, setting: str) -> Optional[int]:
-        # Non-blocking cache accessor.  The async status worker refreshes this.
-        scheme = (self._active_power_scheme_guid_cache or "").lower()
-        return self._powercfg_value_cache.get((scheme, str(subgroup), str(setting)))
-
-    def active_power_scheme_text(self, *, refresh: bool = False) -> str:
-        # Non-blocking cache accessor.  Status worker refreshes the value.
-        return self._active_power_scheme_cache or ""
-
-    def dynamic_tick_disabled_state(self, *, refresh: bool = False) -> Optional[bool]:
-        # Non-blocking cache accessor.  Status worker refreshes the value.
-        return self._dynamic_tick_cache
 
     def command_task_applied(self, task: CleanerTask) -> Optional[bool]:
         # GUI code must not synchronously run powercfg/BCDEdit.  The async
@@ -3321,29 +3254,8 @@ class FreeCleanerQt(QMainWindow):
             started = time.monotonic()
             result: Dict[str, Any] = {"token": token, "items": {}, "elapsed_ms": 0}
             try:
-                active_text = ""
-                active_guid: Optional[str] = None
-                power_values: Dict[Tuple[str, str], Optional[int]] = {}
-
-                needs_power = any(item["key"] in {"high_perf_plan", "safe_gaming_power_profile", "cpu_latency_power_profile", "ultimate_perf_plan"} for item in snapshot)
-                if IS_WINDOWS and needs_power:
-                    rc, output = WindowsOps.run_command_capture(
-                        WindowsOps.powercfg_args("/getactivescheme"),
-                        timeout=30,
-                        log_failure=False,
-                        context={"feature": "qt_status_active_power_scheme", "optional": True},
-                    )
-                    if rc == 0 and output:
-                        active_text = " ".join(output.strip().split()).casefold()
-                        active_guid = WindowsOps.parse_active_power_scheme_guid(output)
-
-                def get_power_value(subgroup: str, setting: str) -> Optional[int]:
-                    key_tuple = (str(subgroup), str(setting))
-                    if key_tuple not in power_values:
-                        power_values[key_tuple] = WindowsOps.powercfg_get_ac_value(subgroup, setting, scheme=active_guid or "SCHEME_CURRENT") if IS_WINDOWS else None
-                    return power_values.get(key_tuple)
-
-                dynamic_tick: Optional[bool] = None
+                needs_power = any(item["key"] in {"high_perf_plan", "ultimate_perf_plan"} for item in snapshot)
+                active_guid = WindowsOps.active_power_scheme_guid() if needs_power else None
                 for item in snapshot:
                     key = str(item.get("key") or "")
                     registry_values = item.get("registry_values") or []
@@ -3368,21 +3280,12 @@ class FreeCleanerQt(QMainWindow):
                             log_qa_event("status_sync_command_skipped_boot_probe", key=key, admin=is_admin)
                             continue
 
-                        if key in {"safe_gaming_power_profile", "cpu_latency_power_profile"}:
-                            get_power_value("SUB_PROCESSOR", "PERFEPP")
-                            get_power_value("SUB_PCIEXPRESS", "ASPM")
-                            get_power_value("SUB_PROCESSOR", "PERFBOOSTMODE")
-                            if key == "cpu_latency_power_profile":
-                                get_power_value("SUB_PROCESSOR", "CPMINCORES")
-
-                        applied = FreeCleanerQt._command_status_from_values(key, active_text, power_values, dynamic_tick)
+                        applied = self.power_scheme_task_applied(key, active_guid)
                         result["items"][key] = {"kind": "command", "applied": applied}
                         log_qa_event("status_sync_command", key=key, applied=applied)
                     except Exception as exc:
                         result["items"][key] = {"kind": "error", "applied": None, "error": str(exc)}
                         log_error(f"status sync failed for {key}: {exc}")
-                result["active_text"] = active_text
-                result["active_guid"] = active_guid
                 result["elapsed_ms"] = int((time.monotonic() - started) * 1000)
                 self.status_bridge.finished.emit(token, result)
             except Exception as exc:
@@ -3413,8 +3316,6 @@ class FreeCleanerQt(QMainWindow):
             log_qa_event("status_sync_stale_result_ignored", token=token, current=getattr(self, "_status_sync_token", None))
             return
         self._status_sync_worker_active = False
-        self._active_power_scheme_cache = str(result.get("active_text") or "")
-        self._active_power_scheme_guid_cache = result.get("active_guid") or self._active_power_scheme_guid_cache
         items = result.get("items") or {}
         try:
             for task in self.tasks.values():
@@ -3571,7 +3472,7 @@ class FreeCleanerQt(QMainWindow):
         # Power-plan actions target the same Windows power policy and must not
         # run on top of each other.  Independent registry/command toggles can run
         # in parallel; each still has its own row lock.
-        if key in {"high_perf_plan", "safe_gaming_power_profile", "cpu_latency_power_profile", "ultimate_perf_plan"}:
+        if key in {"high_perf_plan", "ultimate_perf_plan"}:
             return "power-policy"
         if key == "disable_dynamic_tick_latency":
             return "boot-policy"
@@ -3700,7 +3601,6 @@ class FreeCleanerQt(QMainWindow):
                 # Do not run any registry/powercfg/BCDEdit verification on the GUI
                 # thread.  The async status worker will verify and repaint shortly
                 # after.  This keeps the click handler constant-time.
-                self.invalidate_system_status_cache()
                 verified_state = None
             row.control.blockSignals(True)
             if task.instant_action:
@@ -3719,7 +3619,6 @@ class FreeCleanerQt(QMainWindow):
             row.set_selected_property(row.control.isChecked() and row.control.isEnabled())
             row.update_status(final_status)
             row.control.update()
-        self.invalidate_system_status_cache()
         self.refresh_task_counts()
         self.refresh_backup_state()
         log_action({"toggle": key, "ok": ok, "requested_enabled": requested_enabled, "verified": verified_state})

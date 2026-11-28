@@ -119,8 +119,6 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'cpu_latency_power_fail': 'CPU-Latenz/Leistungsprofil konnte nicht angewendet werden. OEM-Image, Treiber oder '
                                   'Energiesparplan unterstützt eventuell einige powercfg-Aliasse nicht.',
         'cpu_latency_power_ok': 'CPU-Latenz/Leistungsprofil angewendet. Temperaturen und Spielstabilität prüfen.',
-        'cpu_latency_redundant_skipped': 'Sicheres High-Performance/Gaming-Power-Profil wurde übersprungen, weil das '
-                                         'maximale CPU-Profil diese Aktionen bereits enthält.',
         'custom_language_label': 'Benutzerdefiniert [{name}]',
         'deep_profile': 'Deep cleanup',
         'deep_profile_on': 'Deep cleanup profile enabled.',
@@ -400,8 +398,6 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'pick_one_module': 'Wähle zuerst mindestens ein Modul aus.',
         'power_mode_page_fail': 'Failed to open Windows power settings.',
         'power_mode_page_ok': 'Opened Windows power settings.',
-        'power_profile_conflict_skipped': 'Power-Profil-Änderungen wurden übersprungen, weil maximales CPU-Profil und '
-                                          'Balanced-Restore gleichzeitig gewählt wurden.',
         'power_restore_conflict_skipped': 'Energieplan-Konflikt: Balanced-Wiederherstellung wurde zusammen mit '
                                           'Leistungsprofilen ausgewählt. Leistungsprofile wurden übersprungen.',
         'power_throttling_fail': 'Failed to disable Power Throttling.',
@@ -601,11 +597,6 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'task.browser_generic.title': '{browser} Cache ({profile})',
         'task.browser_opera.desc': 'Temporäre Dateien und Cache des Opera-Browsers.',
         'task.browser_opera.title': 'Opera Cache',
-        'task.cpu_latency_power_profile.desc': 'Erweitertes AC-only Profil für alte und moderne CPUs: High '
-                                               'Performance, EPP=0, aggressiverer Boost, schnelleres Hochtakten, '
-                                               'entparkte Kerne und PCIe ASPM aus. Kein Overclocking, kann aber Wärme '
-                                               'und Stromverbrauch erhöhen; separat testen.',
-        'task.cpu_latency_power_profile.title': 'Maximales CPU-Latenz/Leistungsprofil',
         'task.crash_dumps.desc': 'Application crash dump files from the current user profile.',
         'task.crash_dumps.title': 'User Crash Dumps',
         'task.cryptnet_cache.desc': 'Zwischengespeicherte Zertifikat-URL-Metadaten/Inhalte. Windows erstellt sie '
@@ -666,7 +657,7 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
                                           'DVR/Captures, HAGS, Power Throttling, Energieschema und Dynamic Tick vor '
                                           'Tweaks.',
         'task.gaming_compat_report.title': 'Kompatibilitätsbericht für Gaming-Tweaks',
-        'task.high_perf_plan.desc': 'Wechselt zu High Performance. Am besten für PCs am Stromnetz.',
+        'task.high_perf_plan.desc': 'Aktiviert Höchstleistung. Beim Ausschalten wird Ausbalanciert gewählt.',
         'task.high_perf_plan.title': 'High Performance Power Plan',
         'task.icon_cache_db.desc': 'Einzelne IconCache.db-Datei. Windows Explorer erstellt sie bei Bedarf neu.',
         'task.icon_cache_db.title': 'Windows-Symbolcache-Datenbank',
@@ -755,10 +746,6 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'task.restore_onedrive_background.desc': 'Entfernt mit Adminrechten die OneDrive-Blockierungsrichtlinie und '
                                                  'startet den Client im Hintergrund.',
         'task.restore_onedrive_background.title': 'OneDrive wiederherstellen',
-        'task.safe_gaming_power_profile.desc': 'Switches Windows to High Performance and applies conservative AC-only '
-                                               'CPU/PCIe latency settings. It does not change voltage, clocks, fan '
-                                               'curves or thermal protection.',
-        'task.safe_gaming_power_profile.title': 'Safe CPU/GPU gaming power profile',
         'task.steam_appcache.desc': 'Steam client HTTP/app cache.',
         'task.steam_appcache.title': 'Steam App Cache',
         'task.steam_htmlcache.desc': 'Cache des integrierten Steam-Browsers.',
@@ -785,7 +772,7 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'task.temp_capture_cache.title': 'OBS Browser Cache',
         'task.thumb_cache.desc': 'Miniaturbild-Cache. Windows erstellt ihn automatisch neu.',
         'task.thumb_cache.title': 'Thumbnail Cache',
-        'task.ultimate_perf_plan.desc': 'Ein aggressiveres Energieprofil. Kann Wärme und Stromverbrauch erhöhen.',
+        'task.ultimate_perf_plan.desc': 'Aktiviert Ultimative Leistung. Der Stromverbrauch kann steigen. Beim Ausschalten wird Ausbalanciert gewählt.',
         'task.ultimate_perf_plan.title': 'Ultimate Performance',
         'task.user_temp.desc': 'Temporäre Dateien des aktuellen Benutzers. Fast immer eine sichere Wahl.',
         'task.user_temp.title': 'User Temp ({path})',
@@ -1023,8 +1010,6 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'cpu_latency_power_fail': 'Failed to apply the CPU latency/performance profile. Your OEM image, driver, or '
                                   'power plan may not support some powercfg aliases.',
         'cpu_latency_power_ok': 'CPU latency/performance profile applied. Check temperatures and game stability.',
-        'cpu_latency_redundant_skipped': 'Safe High Performance/gaming power profile was skipped because the maximum '
-                                         'CPU profile already includes those actions.',
         'custom_language_label': 'Custom [{name}]',
         'deep_profile': 'Deep cleanup',
         'deep_profile_on': 'Deep cleanup profile enabled.',
@@ -1295,8 +1280,6 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'pick_one_module': 'First select at least one module.',
         'power_mode_page_fail': 'Failed to open Windows power settings.',
         'power_mode_page_ok': 'Opened Windows power settings.',
-        'power_profile_conflict_skipped': 'Power profile changes were skipped because maximum CPU profile and Balanced '
-                                          'restore were selected together.',
         'power_restore_conflict_skipped': 'Power plan conflict: Balanced restore was selected together with '
                                           'performance profiles. Performance profiles were skipped.',
         'power_throttling_fail': 'Failed to disable Power Throttling.',
@@ -1496,11 +1479,6 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'task.browser_generic.title': '{browser} Cache ({profile})',
         'task.browser_opera.desc': 'Temporary files and Opera browser cache.',
         'task.browser_opera.title': 'Opera Cache',
-        'task.cpu_latency_power_profile.desc': 'Advanced AC-only profile for old and modern CPUs: High Performance, '
-                                               'EPP=0, more aggressive boost, faster frequency ramp-up, unparked '
-                                               'cores, and PCIe ASPM off. Not overclocking, but it can increase heat '
-                                               'and power use; test it separately.',
-        'task.cpu_latency_power_profile.title': 'Maximum CPU latency/performance profile',
         'task.crash_dumps.desc': 'Application crash dump files from the current user profile.',
         'task.crash_dumps.title': 'User Crash Dumps',
         'task.cryptnet_cache.desc': 'Cached certificate URL metadata/content. Windows recreates it automatically when '
@@ -1559,7 +1537,7 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'task.gaming_compat_report.desc': 'Read-only check of Windows version, Game Mode, Game DVR/Captures, HAGS, '
                                           'Power Throttling, power plan and dynamic tick before applying tweaks.',
         'task.gaming_compat_report.title': 'Gaming tweak compatibility report',
-        'task.high_perf_plan.desc': 'Switches to High Performance. Best for plugged-in PCs.',
+        'task.high_perf_plan.desc': 'Activates High Performance. Turning it off selects Balanced.',
         'task.high_perf_plan.title': 'High Performance Power Plan',
         'task.icon_cache_db.desc': 'Single IconCache.db file. Windows Explorer rebuilds it when icons are refreshed.',
         'task.icon_cache_db.title': 'Windows icon cache database',
@@ -1646,10 +1624,6 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'task.restore_onedrive_background.desc': 'Removes the OneDrive blocking policy with admin rights and starts '
                                                  'the client in the background.',
         'task.restore_onedrive_background.title': 'Restore OneDrive',
-        'task.safe_gaming_power_profile.desc': 'Switches Windows to High Performance and applies conservative AC-only '
-                                               'CPU/PCIe latency settings. It does not change voltage, clocks, fan '
-                                               'curves or thermal protection.',
-        'task.safe_gaming_power_profile.title': 'Safe CPU/GPU gaming power profile',
         'task.steam_appcache.desc': 'Steam client HTTP/app cache.',
         'task.steam_appcache.title': 'Steam App Cache',
         'task.steam_htmlcache.desc': 'Cache of the built-in Steam browser.',
@@ -1676,7 +1650,7 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'task.temp_capture_cache.title': 'OBS Browser Cache',
         'task.thumb_cache.desc': 'Thumbnail cache. Windows will rebuild it automatically.',
         'task.thumb_cache.title': 'Thumbnail Cache',
-        'task.ultimate_perf_plan.desc': 'A more aggressive power profile. Can increase heat and power draw.',
+        'task.ultimate_perf_plan.desc': 'Activates Ultimate Performance. It may use more power. Turning it off selects Balanced.',
         'task.ultimate_perf_plan.title': 'Ultimate Performance',
         'task.user_temp.desc': 'Temporary files of the current user. Almost always a safe pick.',
         'task.user_temp.title': 'User Temp ({path})',
@@ -1913,8 +1887,6 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
                                   'plan de energía no soporte algunos alias de powercfg.',
         'cpu_latency_power_ok': 'Perfil de latencia/rendimiento de CPU aplicado. Revisa temperaturas y estabilidad en '
                                 'juegos.',
-        'cpu_latency_redundant_skipped': 'Se omitió el perfil seguro High Performance/gaming porque el perfil máximo '
-                                         'de CPU ya incluye esas acciones.',
         'custom_language_label': 'Personalizado [{name}]',
         'deep_profile': 'Deep cleanup',
         'deep_profile_on': 'Deep cleanup profile enabled.',
@@ -2195,8 +2167,6 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'pick_one_module': 'Primero selecciona al menos un módulo.',
         'power_mode_page_fail': 'Failed to open Windows power settings.',
         'power_mode_page_ok': 'Opened Windows power settings.',
-        'power_profile_conflict_skipped': 'Se omitieron cambios de energía porque se seleccionaron a la vez el perfil '
-                                          'máximo de CPU y la restauración Balanced.',
         'power_restore_conflict_skipped': 'Conflicto de plan de energía: restaurar Balanced se seleccionó junto con '
                                           'perfiles de rendimiento. Se omitieron los perfiles de rendimiento.',
         'power_throttling_fail': 'Failed to disable Power Throttling.',
@@ -2395,11 +2365,6 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'task.browser_generic.title': 'Caché de {browser} ({profile})',
         'task.browser_opera.desc': 'Archivos temporales y caché del navegador Opera.',
         'task.browser_opera.title': 'Opera Cache',
-        'task.cpu_latency_power_profile.desc': 'Perfil avanzado solo con corriente para CPU antiguas y modernas: High '
-                                               'Performance, EPP=0, boost más agresivo, subida de frecuencia más '
-                                               'rápida, núcleos sin aparcar y PCIe ASPM desactivado. No es overclock, '
-                                               'pero puede aumentar temperatura y consumo; pruébalo por separado.',
-        'task.cpu_latency_power_profile.title': 'Perfil máximo de latencia/rendimiento de CPU',
         'task.crash_dumps.desc': 'Application crash dump files from the current user profile.',
         'task.crash_dumps.title': 'User Crash Dumps',
         'task.cryptnet_cache.desc': 'Metadatos/contenido en caché de comprobaciones de certificados. Windows lo recrea '
@@ -2459,7 +2424,7 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'task.gaming_compat_report.desc': 'Comprobación de solo lectura de versión de Windows, Game Mode, Game '
                                           'DVR/Captures, HAGS, Power Throttling, plan de energía y dynamic tick.',
         'task.gaming_compat_report.title': 'Informe de compatibilidad de ajustes gaming',
-        'task.high_perf_plan.desc': 'Cambia a High Performance. Lo mejor para PCs conectados a la corriente.',
+        'task.high_perf_plan.desc': 'Activa Alto rendimiento. Al desactivarlo se selecciona Equilibrado.',
         'task.high_perf_plan.title': 'High Performance Power Plan',
         'task.icon_cache_db.desc': 'Archivo IconCache.db individual. El Explorador de Windows lo reconstruye cuando '
                                    'sea necesario.',
@@ -2551,10 +2516,6 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'task.restore_onedrive_background.desc': 'Quita la política de bloqueo de OneDrive con permisos de admin e '
                                                  'inicia el cliente en segundo plano.',
         'task.restore_onedrive_background.title': 'Restaurar OneDrive',
-        'task.safe_gaming_power_profile.desc': 'Switches Windows to High Performance and applies conservative AC-only '
-                                               'CPU/PCIe latency settings. It does not change voltage, clocks, fan '
-                                               'curves or thermal protection.',
-        'task.safe_gaming_power_profile.title': 'Safe CPU/GPU gaming power profile',
         'task.steam_appcache.desc': 'Steam client HTTP/app cache.',
         'task.steam_appcache.title': 'Steam App Cache',
         'task.steam_htmlcache.desc': 'Caché del navegador integrado de Steam.',
@@ -2582,7 +2543,7 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'task.temp_capture_cache.title': 'OBS Browser Cache',
         'task.thumb_cache.desc': 'Caché de miniaturas. Windows la reconstruirá automáticamente.',
         'task.thumb_cache.title': 'Thumbnail Cache',
-        'task.ultimate_perf_plan.desc': 'Un perfil de energía más agresivo. Puede aumentar el calor y el consumo.',
+        'task.ultimate_perf_plan.desc': 'Activa Máximo rendimiento. Puede aumentar el consumo. Al desactivarlo se selecciona Equilibrado.',
         'task.ultimate_perf_plan.title': 'Ultimate Performance',
         'task.user_temp.desc': 'Archivos temporales del usuario actual. Casi siempre es una opción segura.',
         'task.user_temp.title': 'User Temp ({path})',
@@ -2818,8 +2779,6 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'cpu_latency_power_fail': 'Nie udało się zastosować profilu CPU. Obraz OEM, sterownik lub plan zasilania może '
                                   'nie obsługiwać części aliasów powercfg.',
         'cpu_latency_power_ok': 'Profil opóźnień/wydajności CPU zastosowany. Sprawdź temperatury i stabilność w grze.',
-        'cpu_latency_redundant_skipped': 'Bezpieczny profil High Performance/gaming został pominięty, bo maksymalny '
-                                         'profil CPU już zawiera te działania.',
         'custom_language_label': 'Niestandardowy [{name}]',
         'deep_profile': 'Deep cleanup',
         'deep_profile_on': 'Deep cleanup profile enabled.',
@@ -3100,8 +3059,6 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'pick_one_module': 'Najpierw wybierz co najmniej jeden moduł.',
         'power_mode_page_fail': 'Failed to open Windows power settings.',
         'power_mode_page_ok': 'Opened Windows power settings.',
-        'power_profile_conflict_skipped': 'Zmiany profilu zasilania pominięto, bo jednocześnie wybrano maksymalny '
-                                          'profil CPU i przywrócenie Balanced.',
         'power_restore_conflict_skipped': 'Konflikt planu zasilania: przywrócenie Balanced wybrano razem z profilami '
                                           'wydajności. Profile wydajności pominięto.',
         'power_throttling_fail': 'Failed to disable Power Throttling.',
@@ -3299,12 +3256,6 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'task.browser_generic.title': 'Pamięć podręczna {browser} ({profile})',
         'task.browser_opera.desc': 'Pliki tymczasowe i pamięć podręczna przeglądarki Opera.',
         'task.browser_opera.title': 'Opera Cache',
-        'task.cpu_latency_power_profile.desc': 'Zaawansowany profil tylko dla zasilania sieciowego dla starych i '
-                                               'nowych CPU: High Performance, EPP=0, agresywniejszy boost, szybsze '
-                                               'podbijanie taktowania, odparkowane rdzenie i wyłączone PCIe ASPM. To '
-                                               'nie overclocking, ale może zwiększyć temperatury i pobór mocy; testuj '
-                                               'osobno.',
-        'task.cpu_latency_power_profile.title': 'Maksymalny profil opóźnień/wydajności CPU',
         'task.crash_dumps.desc': 'Application crash dump files from the current user profile.',
         'task.crash_dumps.title': 'User Crash Dumps',
         'task.cryptnet_cache.desc': 'Buforowane metadane/treść sprawdzania certyfikatów. Windows odtworzy je '
@@ -3364,8 +3315,7 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'task.gaming_compat_report.desc': 'Tylko odczyt: wersja Windows, Game Mode, Game DVR/Captures, HAGS, Power '
                                           'Throttling, plan zasilania i dynamic tick przed zmianami.',
         'task.gaming_compat_report.title': 'Raport zgodności tweaków gamingowych',
-        'task.high_perf_plan.desc': 'Przełącza na High Performance. Najlepsze dla komputerów podłączonych do '
-                                    'zasilania.',
+        'task.high_perf_plan.desc': 'Włącza plan Wysoka wydajność. Wyłączenie wybiera plan Zrównoważony.',
         'task.high_perf_plan.title': 'High Performance Power Plan',
         'task.icon_cache_db.desc': 'Pojedynczy plik IconCache.db. Eksplorator Windows odtworzy go w razie potrzeby.',
         'task.icon_cache_db.title': 'Baza pamięci podręcznej ikon Windows',
@@ -3454,10 +3404,6 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'task.restore_onedrive_background.desc': 'Usuwa politykę blokowania OneDrive z uprawnieniami administratora i '
                                                  'uruchamia klienta w tle.',
         'task.restore_onedrive_background.title': 'Przywróć OneDrive',
-        'task.safe_gaming_power_profile.desc': 'Switches Windows to High Performance and applies conservative AC-only '
-                                               'CPU/PCIe latency settings. It does not change voltage, clocks, fan '
-                                               'curves or thermal protection.',
-        'task.safe_gaming_power_profile.title': 'Safe CPU/GPU gaming power profile',
         'task.steam_appcache.desc': 'Steam client HTTP/app cache.',
         'task.steam_appcache.title': 'Steam App Cache',
         'task.steam_htmlcache.desc': 'Pamięć podręczna wbudowanej przeglądarki Steam.',
@@ -3484,7 +3430,7 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'task.temp_capture_cache.title': 'OBS Browser Cache',
         'task.thumb_cache.desc': 'Pamięć podręczna miniatur. Windows odbuduje ją automatycznie.',
         'task.thumb_cache.title': 'Thumbnail Cache',
-        'task.ultimate_perf_plan.desc': 'Bardziej agresywny profil zasilania. Może zwiększyć temperaturę i pobór mocy.',
+        'task.ultimate_perf_plan.desc': 'Włącza plan Najwyższa wydajność. Może zwiększyć pobór energii. Wyłączenie wybiera plan Zrównoważony.',
         'task.ultimate_perf_plan.title': 'Ultimate Performance',
         'task.user_temp.desc': 'Pliki tymczasowe bieżącego użytkownika. Prawie zawsze bezpieczny wybór.',
         'task.user_temp.title': 'User Temp ({path})',
@@ -3720,8 +3666,6 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
                                   'живлення не підтримує частину powercfg alias-ів.',
         'cpu_latency_power_ok': 'CPU latency/performance профіль застосовано. Перевір температури й стабільність у '
                                 'грі.',
-        'cpu_latency_redundant_skipped': 'Безпечний High Performance/ігровий power profile пропущено, бо максимальний '
-                                         'CPU профіль уже містить ці дії.',
         'custom_language_label': 'Користувацька [{name}]',
         'deep_profile': 'Глибоке очищення',
         'deep_profile_on': 'Увімкнено профіль глибокого очищення.',
@@ -4002,8 +3946,6 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'pick_one_module': 'Спочатку обери хоча б один модуль.',
         'power_mode_page_fail': 'Не вдалося відкрити налаштування живлення Windows.',
         'power_mode_page_ok': 'Відкрито налаштування живлення Windows.',
-        'power_profile_conflict_skipped': 'Power profile-зміни пропущено, бо одночасно вибрано максимальний CPU '
-                                          'профіль і повернення Balanced.',
         'power_restore_conflict_skipped': 'Конфлікт планів живлення: відновлення Balanced вибрано разом із '
                                           'продуктивними профілями. Продуктивні профілі пропущено.',
         'power_throttling_fail': 'Не вдалося вимкнути Power Throttling.',
@@ -4205,11 +4147,6 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'task.browser_generic.title': '{browser} Cache ({profile})',
         'task.browser_opera.desc': 'Тимчасові файли й кеш браузера Opera.',
         'task.browser_opera.title': 'Opera Cache',
-        'task.cpu_latency_power_profile.desc': 'Просунутий AC-only профіль для старих і сучасних CPU: High '
-                                               'Performance, EPP=0, агресивніший boost, швидше підняття частот, unpark '
-                                               'cores і вимкнення PCIe ASPM. Не розгін, але може підняти нагрів і '
-                                               'споживання; тестуй окремо.',
-        'task.cpu_latency_power_profile.title': 'Максимальний CPU latency/performance профіль',
         'task.crash_dumps.desc': 'Файли дампів після падіння програм у поточному профілі користувача.',
         'task.crash_dumps.title': 'Дампи збоїв користувача',
         'task.cryptnet_cache.desc': 'Кеш метаданих і вмісту перевірок сертифікатів. Windows автоматично створює його '
@@ -4269,7 +4206,7 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'task.gaming_compat_report.desc': 'Read-only перевірка Windows-версії, Game Mode, Game DVR/Captures, HAGS, '
                                           'Power Throttling, power plan і dynamic tick перед застосуванням твіків.',
         'task.gaming_compat_report.title': 'Звіт сумісності геймінг-твіків',
-        'task.high_perf_plan.desc': 'Перемикає на High Performance. Найкраще для ПК від мережі.',
+        'task.high_perf_plan.desc': 'Активує план «Висока продуктивність». Вимкнення перемикає на «Збалансований».',
         'task.high_perf_plan.title': 'High Performance Power Plan',
         'task.icon_cache_db.desc': 'Окремий файл IconCache.db. Провідник Windows відбудує його, коли іконки '
                                    'оновляться.',
@@ -4360,10 +4297,6 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'task.restore_onedrive_background.desc': 'Прибирає політику блокування OneDrive за прав адміністратора та '
                                                  'запускає клієнт у фоні.',
         'task.restore_onedrive_background.title': 'Повернути OneDrive',
-        'task.safe_gaming_power_profile.desc': 'Перемикає Windows на High Performance і застосовує обережні AC-only '
-                                               'налаштування CPU/PCIe для меншої затримки. Не змінює напругу, частоти, '
-                                               'вентилятори або термозахист.',
-        'task.safe_gaming_power_profile.title': 'Безпечний ігровий профіль CPU/GPU',
         'task.steam_appcache.desc': 'HTTP/app кеш клієнта Steam.',
         'task.steam_appcache.title': 'Steam App Cache',
         'task.steam_htmlcache.desc': 'Кеш вбудованого браузера Steam.',
@@ -4391,7 +4324,7 @@ DEFAULT_LANG_PACKS = {'de': {'NAME': 'Deutsch',
         'task.temp_capture_cache.title': 'OBS Browser Cache',
         'task.thumb_cache.desc': 'Кеш мініатюр. Windows сам його перебудує.',
         'task.thumb_cache.title': 'Thumbnail Cache',
-        'task.ultimate_perf_plan.desc': 'Більш агресивний профіль живлення. Може підняти нагрів і споживання.',
+        'task.ultimate_perf_plan.desc': 'Активує план «Максимальна продуктивність». Споживання енергії може зрости. Вимкнення перемикає на «Збалансований».',
         'task.ultimate_perf_plan.title': 'Ultimate Performance',
         'task.user_temp.desc': 'Тимчасові файли поточного користувача. Майже завжди безпечний вибір.',
         'task.user_temp.title': 'User Temp ({path})',
